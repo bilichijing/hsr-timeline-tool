@@ -364,9 +364,11 @@ class BattleSimulator:
     # 本次技能结算中产生的追加段动画（追击攻击 / 忆灵技 / 秘技）：
     # 先暂存，等该技能自己的动画段入队后按产生顺序追加到队尾。
     _pending_anims: list[AnimationWindow] = field(default_factory=list, repr=False)
-    # 暂存能量（等本次行动的动画链播完后发放）：{unit_id: 数量}
-    # 用于"攻击动画播完才回能"的效果（如缇宝 A4 岔路旁的小石子）
-    _pending_energy: dict[str, float] = field(default_factory=dict, repr=False)
+    # 暂存能量（等本次行动的动画链播完后发放）：[(unit_id, 数量, 是否固定值, 日志下标)]
+    # 用于"攻击动画播完才回能"的效果（如缇宝 A4、光锥 23038、不死途天赋）
+    _pending_energy: list[tuple[str, float, bool, int | None]] = field(
+        default_factory=list, repr=False
+    )
     # 最近一次行动内插入的终结技次数（新行动动画入队时清零，供界面展示）
     anim_insertions: int = 0
     # 被动画链延迟的回合结束结算（全部播完后执行）；存 unit_id 便于快照
@@ -472,7 +474,7 @@ class BattleSimulator:
 
         self.pending_av_actor = None
         self._turn_started_unit = None
-        self._pending_energy = {}
+        self._pending_energy = []
         # 战斗开始时由 on_battle_start 产生的秘技进战动画（交互模式）：
         # 没有待结算的回合结束，播完就回到「待推进」
         self._flush_pending_anims()
@@ -795,7 +797,7 @@ class BattleSimulator:
             "anim_insertions": self.anim_insertions,
             "deferred_turn_unit": self._deferred_turn_unit,
             "turn_started_unit": self._turn_started_unit,
-            "pending_energy": dict(self._pending_energy),
+            "pending_energy": list(self._pending_energy),
             "rng_state": self._rng.getstate() if hasattr(self, "_rng") else None,
             "crit_rng_state": self._crit_rng.getstate() if hasattr(self, "_crit_rng") else None,
         }
@@ -823,7 +825,7 @@ class BattleSimulator:
         self._pending_anims = []
         self._deferred_turn_unit = snap.get("deferred_turn_unit")
         self._turn_started_unit = snap.get("turn_started_unit")
-        self._pending_energy = dict(snap.get("pending_energy") or {})
+        self._pending_energy = list(snap.get("pending_energy") or [])
         # 恢复随机数发生器状态（旧快照无此字段则用种子重置）
         self._rng = random.Random(self.rng_seed)
         rng_state = snap.get("rng_state")
@@ -1540,29 +1542,62 @@ class BattleSimulator:
         self.queue_extra_anim(actor, action_type, len(self.logs) - 1)
         return log
 
-    def defer_energy(self, char: CharacterUnit, amount: float) -> None:
+    def defer_energy(
+        self,
+        char: CharacterUnit,
+        amount: float,
+        *,
+        fixed: bool = False,
+        log: ActionLog | None = None,
+    ) -> None:
         """暂存能量，等本次行动的动画链播完后发放。
 
-        用于"攻击动画播完才回能"的效果（如缇宝 A4【岔路旁的小石子】）：
-        模块在 `on_attack_hit` 里 defer，动画链播完（或本次行动没有动画）时
-        由 `_apply_pending_energy()` 统一 `recover_energy`。
+        用于"攻击动画播完才回能"的效果（缇宝 A4【岔路旁的小石子】、光锥
+        【如果时间是一朵花】的追加攻击回能、不死途天赋【宿怨，切齿奉还】）：
+        模块在 `on_attack_hit` / 追击结算里 defer，动画链播完（或本次行动没有
+        动画）时由 `_apply_pending_energy()` 统一 `recover_energy`。
+
+        Args:
+            char: 回能对象
+            amount: 能量数量
+            fixed: True = 固定值（不吃能量恢复效率），与 `recover_energy` 一致
+            log: 该回能所属的日志（发放后同步刷新其 `energy_after`；留空不改日志）
         """
         if amount <= 0:
             return
-        self._pending_energy[char.unit_id] = (
-            self._pending_energy.get(char.unit_id, 0.0) + float(amount)
-        )
+        log_index = None
+        if log is not None:
+            log_index = next((i for i, item in enumerate(self.logs) if item is log), None)
+        self._pending_energy.append((char.unit_id, float(amount), bool(fixed), log_index))
 
     def _apply_pending_energy(self) -> None:
-        """发放所有暂存能量（幂等：发完即清空）。"""
+        """发放所有暂存能量（幂等：发完即清空），并刷新对应日志的能量快照。"""
         if not self._pending_energy:
             return
-        pending = self._pending_energy
-        self._pending_energy = {}
-        for unit_id, amount in pending.items():
+        pending, self._pending_energy = self._pending_energy, []
+        touched: set[int] = set()
+        for unit_id, amount, fixed, log_index in pending:
             char = self._get_character(unit_id)
+            if char is None:
+                continue
+            self.recover_energy(char, amount, fixed=fixed)
+            # 只有"该回能对象自己的日志"才刷新，避免改到别人行动的日志
+            if log_index is not None and 0 <= log_index < len(self.logs):
+                if self.logs[log_index].actor_id == unit_id:
+                    touched.add(log_index)
+        for index in touched:
+            log = self.logs[index]
+            char = self._get_character(log.actor_id)
             if char is not None:
-                self.recover_energy(char, amount)
+                log.energy_after = char.energy
+
+    def flush_pending_energy(self) -> None:
+        """立即发放暂存的延迟回能。
+
+        交互模式下由模拟器在「动画链播完 / 本次行动没有动画」时自动调用；
+        直接调用 `deal_damage` 或模块钩子的场景（如单元测试）可手动调用。
+        """
+        self._apply_pending_energy()
 
     def _flush_energy_if_idle(self) -> None:
         """没有动画待播时立即发放暂存能量。"""

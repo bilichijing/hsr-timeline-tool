@@ -201,11 +201,27 @@ class TestFlowerOfTime:
         module.on_attack_hit(
             sim, char, char, SkillType.FOLLOW_UP, enemy, 100, None, 1,
         )
+        sim.flush_pending_energy()  # 行动结束（无动画）：发放延迟回能
         assert char.energy == pytest.approx(before + 12)
         # 重复同一行动不重复回能
         module.on_attack_hit(
             sim, char, char, SkillType.FOLLOW_UP, enemy, 100, None, 1,
         )
+        sim.flush_pending_energy()
+        assert char.energy == pytest.approx(before + 12)
+
+    def test_follow_up_energy_deferred_until_flush(self):
+        """追加攻击回能 12 点先暂存，等本次行动动画播完才发放。"""
+        char, sim = _make_owner("23038", self.PARAMS)
+        module = sim.lightcone_modules[char.unit_id]
+        enemy = sim.enemies[0]
+        before = char.energy
+        module.on_attack_hit(
+            sim, char, char, SkillType.FOLLOW_UP, enemy, 100, None, 1,
+        )
+        assert char.energy == pytest.approx(before)   # 动画未播完：不回能
+        assert sim._pending_energy
+        sim.flush_pending_energy()
         assert char.energy == pytest.approx(before + 12)
 
 

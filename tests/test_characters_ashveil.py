@@ -176,6 +176,8 @@ def _allied_attack(sim: BattleSimulator, unit_id: str, target_id: str) -> None:
     )
     # 不创建日志（log=None），仅结算伤害并触发攻击命中钩子
     sim.deal_damage(char, target, effect, skill_type=SkillType.NORMAL, log=None)
+    # 攻击已"结算完毕"（没有动画）：发放延迟回能（天赋固定回能等）
+    sim.flush_pending_energy()
 
 
 # ── 战斗开始 ────────────────────────────────────────────────
@@ -303,6 +305,25 @@ class TestTalentTrigger:
 
         # 天赋 #7 固定回能 8 + 追加攻击回能 5（天赋 sp_base）= 13
         assert ash.energy - energy_before == pytest.approx(13.0)
+
+    def test_talent_energy_deferred_until_flush(self):
+        """天赋固定回能 8 点进入暂存，等本次行动动画播完才发放。"""
+        sim = _make_battle()
+        self._setup_bait(sim)
+        ash = sim.characters[0]
+        mate = next(c for c in sim.characters if c.unit_id == "mate")
+        target = next(e for e in sim.enemies if e.unit_id == "enemy_a")
+        effect = next(
+            s.effects[0] for s in mate.skills.values()
+            if s.skill_type == SkillType.NORMAL and s.effects
+        )
+        before = ash.energy
+        # 只结算攻击命中（行动还没结束）
+        sim.deal_damage(mate, target, effect, skill_type=SkillType.NORMAL, log=None)
+        assert ash.energy == pytest.approx(before + 5)   # 只有追击自身回能
+        assert sim._pending_energy                        # 天赋的 8 点还在暂存
+        sim.flush_pending_energy()                         # 行动结束（无动画）
+        assert ash.energy == pytest.approx(before + 13)
 
     def test_attack_on_non_bait_does_not_trigger(self):
         sim = _make_battle()

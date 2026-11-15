@@ -270,7 +270,7 @@ class TribbieModule(CharacterModule):
         if attacker.unit_id != self.unit_id and action_token not in self._a4_tokens:
             self._a4_tokens.add(action_token)
             if self.a4_hit_energy:
-                sim.defer_energy(char, self.a4_hit_energy)
+                sim.defer_energy(char, self.a4_hit_energy, log=log)
 
     def on_skill_end(
         self,

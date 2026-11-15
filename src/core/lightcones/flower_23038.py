@@ -71,7 +71,8 @@ class FlowerOfTimeModule(LightconeModule):
         if action_token in self._counted_tokens:
             return
         self._counted_tokens.add(action_token)
-        sim.recover_energy(owner, _param(owner, 2, 12))
+        # "施放追加攻击后恢复 #2 点能量"：延迟到本次行动的动画链播完再回能
+        sim.defer_energy(owner, _param(owner, 2, 12), log=log)
         self._grant_oracle(sim, owner, turns=int(_param(owner, 3, 2)))
 
     def _has_oracle(self, owner: CharacterUnit) -> bool:

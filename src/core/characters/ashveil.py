@@ -399,22 +399,27 @@ class AshveilModule(CharacterModule):
         talent = get_skill_by_type(char.skills, SkillType.TALENT)
         if talent is None:
             return
-        # 固定回能量（#7，8 点）：描述带"固定"字样，不受能量恢复效率影响
-        sim.recover_energy(char, module_params(talent, 7, 0), fixed=True)
-        # 充能不足则不追击（回能 8 已发生；追击是"额外施放"）
+        # 固定回能量（#7，8 点）：描述带"固定"字样，不受能量恢复效率影响；
+        # 延迟到本次行动的动画链播完再回能（sim.defer_energy）
+        talent_energy = module_params(talent, 7, 0)
+        # 充能不足则不追击（回能照常；追击是"额外施放"）
         charge_cost = module_params(talent, 3, 1)
         if self.charge < charge_cost:
+            sim.defer_energy(char, talent_energy, fixed=True)
             return
         self.charge -= charge_cost
         # 天赋追击是独立攻击行动（与触发它的那次攻击分开计数）
         sim.begin_new_action()
         # 追击伤害（#4 倍率）；天赋追加攻击有追加攻击回能（天赋 sp_base=5）
         mult = module_params(talent, 4, 0.0)
+        follow_log = None
         if mult:
-            self._follow_up_attack(
+            follow_log = self._follow_up_attack(
                 sim, char, self._bait(sim), mult,
                 notes="天赋追击", energy_recover=talent.energy_recover,
             )
+        # 天赋固定回能挂在追击日志上，动画播完后连日志的能量快照一起刷新
+        sim.defer_energy(char, talent_energy, fixed=True, log=follow_log)
         # 获得婪酣（钳制上限；E2 提高上限）
         greed_before = self.greed
         greed_gain = int(module_params(talent, 5, 2))
@@ -559,7 +564,7 @@ class AshveilModule(CharacterModule):
         notes: str,
         energy_recover: float = 0.0,
         transfer_on_kill: bool = False,
-    ) -> None:
+    ) -> ActionLog | None:
         """打一次追加攻击（一次追击分为 10 段，独立日志，不推进队列）。
 
         用户确认：一次追击分 10 段造成伤害，10 段合计削韧为 5，
@@ -567,9 +572,11 @@ class AshveilModule(CharacterModule):
 
         transfer_on_kill: 终结技强化追击的“致命攻击转移”——某段击杀饲饵后，
         剩余段与后续婪酣追击继续攻击新饲饵。
+
+        Returns: 本次追击的日志（目标无效 / 倍率 0 时返回 None）
         """
         if target is None or multiplier <= 0:
-            return
+            return None
         log = sim.make_follow_up_log(char, target, notes=notes)
         segment_multiplier = multiplier / 10.0
         segment_toughness = 5.0 / 10.0
@@ -595,3 +602,4 @@ class AshveilModule(CharacterModule):
         # 同步日志快照（回能/SP 变化发生在打伤害前后）
         log.energy_after = char.energy
         log.sp_after = sim.sp.current
+        return log
