@@ -54,7 +54,7 @@ python verify_api.py
   - `characters/`、`lightcones/`、`relics/` — 三类**效果模块**（见下节）。
 
 - **`src/ui/`** — PySide6 界面：
-  - `battle_simulator.py` — 约 4000 行的主窗口（`BattleSimulatorWindow(QMainWindow)`），侧栏 + **7 个 Tab**（配置 / 交互模拟 / 行动日志 / AV 时间轴 / 伤害占比 / 伤害明细 / 汇总）。队伍表 **16 列**（名称 / 光锥 / 遗器 / 星魂 + 12 项属性），双击前三列分别触发三种选择器：名称 → `CharacterPickerDialog`、光锥 → `LightconePickerDialog`、遗器 → `RelicConfigDialog`。真实数据未就绪时回退到 `core.character_factory.make_preset_character()`。队伍配置存 `./cache/team_config.json`（**version 7**，v2~v6 会自动迁移列号；v7 新增 `anim_times`）。交互模拟页顶部有「技能动画时间（秒）」6 个数值框（`self.anim_time_spins`），改动立即作用于运行中的模拟并写回缓存。
+  - `battle_simulator.py` — 约 4000 行的主窗口（`BattleSimulatorWindow(QMainWindow)`），侧栏 + **7 个 Tab**（配置 / 交互模拟 / 行动日志 / AV 时间轴 / 伤害占比 / 伤害明细 / 汇总）。队伍表 **16 列**（名称 / 光锥 / 遗器 / 星魂 + 12 项属性），双击前三列分别触发三种选择器：名称 → `CharacterPickerDialog`、光锥 → `LightconePickerDialog`、遗器 → `RelicConfigDialog`。真实数据未就绪时回退到 `core.character_factory.make_preset_character()`。队伍配置存 `./cache/team_config.json`（**version 7**，v2~v6 会自动迁移列号；v7 新增 `anim_times`）。交互模拟页顶部有「技能动画时间（秒）」：**「统一设置」输入框 +「全部设为该值」按钮**（`_apply_global_anim_time()` 一键统一 6 类，之后仍可逐类调整）+ 6 个 `self.anim_time_spins` 数值框，改动立即作用于运行中的模拟并写回缓存。
   - `theme.py` — 深色 QSS（`DARK_STYLE`）与颜色常量（`Colors`、`ELEMENT_COLORS`、`PATH_COLORS`），样式集中于此，不在控件里硬编码。
   - `widgets/` — 复用控件：`character_picker`（真实角色选择器，含图标下载）、`lightcone_picker`（光锥选择器 + 叠影 1~5）、`relic_picker`（遗器套装选择器）、`relic_config`（6 部位遗器配置：套装 / 主词条 / 副词条）、`timeline_gantt`（甘特图）、`damage_pie`、`sp_indicator`、`energy_orb`、`enemy_target`。
   - **面板计算只有一个入口** `BattleSimulatorWindow._apply_row_panel(row)`：角色详情加载完成、选光锥、配遗器、freesr 导入都调它（内部 `compute_panel_breakdown()` → `apply_lightcone_panel_bonus()` → `apply_relic_set_panel_bonus()`），改动面板逻辑不要另写分支。

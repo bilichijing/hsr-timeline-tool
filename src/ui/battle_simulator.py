@@ -964,6 +964,37 @@ class BattleSimulatorWindow(QMainWindow):
         )
         anim_layout = QHBoxLayout(anim_group)
         anim_layout.setSpacing(8)
+
+        # 全局一键设置：把所有类型统一成同一个时长，之后仍可逐个调整
+        global_label = QLabel("统一设置")
+        global_label.setStyleSheet(
+            f"color: {Colors.GOLD}; font-size: 12px; font-weight: 600;"
+        )
+        anim_layout.addWidget(global_label)
+        self.anim_global_spin = QDoubleSpinBox()
+        self.anim_global_spin.setRange(0.0, 9.9)
+        self.anim_global_spin.setDecimals(2)
+        self.anim_global_spin.setSingleStep(0.1)
+        self.anim_global_spin.setValue(DEFAULT_ANIM_TIMES.get("normal", 1.0))
+        self.anim_global_spin.setFixedWidth(72)
+        self.anim_global_spin.setFocusPolicy(Qt.NoFocus)
+        self.anim_global_spin.setToolTip(
+            "输入一个时长后点右侧按钮，把全部 6 类技能动画统一设为该值；\n"
+            "之后仍可单独调整某一类。"
+        )
+        anim_layout.addWidget(self.anim_global_spin)
+
+        self.btn_anim_apply_all = QPushButton("全部设为该值")
+        self.btn_anim_apply_all.setFocusPolicy(Qt.NoFocus)
+        self.btn_anim_apply_all.setToolTip("把 6 类技能动画时长统一设为左侧数值")
+        self.btn_anim_apply_all.clicked.connect(self._apply_global_anim_time)
+        anim_layout.addWidget(self.btn_anim_apply_all)
+
+        sep_anim = QFrame()
+        sep_anim.setFrameShape(QFrame.VLine)
+        sep_anim.setStyleSheet(f"color: {Colors.BORDER};")
+        anim_layout.addWidget(sep_anim)
+
         self.anim_time_spins: dict[str, QDoubleSpinBox] = {}
         for key in ANIM_TIME_KEYS:
             label = QLabel(ANIM_TIME_LABELS.get(key, key))
@@ -974,7 +1005,7 @@ class BattleSimulatorWindow(QMainWindow):
             spin.setSingleStep(0.1)
             spin.setValue(DEFAULT_ANIM_TIMES.get(key, 0.0))
             spin.setFixedWidth(72)
-            spin.setToolTip("0 = 不设动画窗口（该技能回合立即结束）")
+            spin.setToolTip("0 = 不设动画（该技能不产生动画段）")
             spin.setFocusPolicy(Qt.NoFocus)
             spin.valueChanged.connect(self._on_anim_time_changed)
             anim_layout.addWidget(label)
@@ -2264,6 +2295,13 @@ class BattleSimulatorWindow(QMainWindow):
                     continue
                 finally:
                     spin.blockSignals(False)
+            # 六类数值一致时，把「统一设置」输入框同步成该值（便于一键再改）
+            values = {round(spin.value(), 2) for spin in spins.values()}
+            global_spin = getattr(self, "anim_global_spin", None)
+            if len(values) == 1 and global_spin is not None:
+                global_spin.blockSignals(True)
+                global_spin.setValue(values.pop())
+                global_spin.blockSignals(False)
 
         # ── 敌方攻击配置 ──────────────────────────
         attacks = data.get("enemy_attacks")
@@ -2639,6 +2677,23 @@ class BattleSimulatorWindow(QMainWindow):
 
     def _on_anim_time_changed(self, _value: float = 0.0) -> None:
         """动画时长改动：立即生效（包括正在进行的交互模拟）并写回缓存。"""
+        sim = getattr(self, "_interactive_sim", None)
+        if sim is not None:
+            sim.anim_times = self._anim_times_config()
+            self._update_interactive_display()
+        if getattr(self, "_anim_ready", False):
+            self._save_config()
+
+    def _apply_global_anim_time(self) -> None:
+        """一键把 6 类技能动画时长统一设为「统一设置」里的值。
+
+        设置完成后各类型仍可单独调整（每个输入框独立生效，仅写回该类型）。
+        """
+        value = round(float(self.anim_global_spin.value()), 2)
+        for spin in self.anim_time_spins.values():
+            spin.blockSignals(True)
+            spin.setValue(value)
+            spin.blockSignals(False)
         sim = getattr(self, "_interactive_sim", None)
         if sim is not None:
             sim.anim_times = self._anim_times_config()
