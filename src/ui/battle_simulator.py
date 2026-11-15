@@ -1041,6 +1041,16 @@ class BattleSimulatorWindow(QMainWindow):
         self.btn_advance.clicked.connect(self._interactive_advance)
         ops_layout.addWidget(self.btn_advance)
 
+        # 自动推进：动画链播完后自动轮转，无需按空格
+        self.auto_advance_check = QCheckBox("自动推进")
+        self.auto_advance_check.setFocusPolicy(Qt.NoFocus)
+        self.auto_advance_check.setToolTip(
+            "勾选后：当前回合所有动画播完即自动轮转到下个行动者（无需按空格）；\n"
+            "轮到角色时仍按 Q/E 选择技能，动画播放中按空格可跳过动画。"
+        )
+        self.auto_advance_check.toggled.connect(self._on_auto_advance_toggled)
+        ops_layout.addWidget(self.auto_advance_check)
+
         self.btn_normal = QPushButton("普攻 (Q)")
         self.btn_normal.setEnabled(False)
         self.btn_normal.setCursor(Qt.PointingHandCursor)
@@ -2112,7 +2122,7 @@ class BattleSimulatorWindow(QMainWindow):
             rows.append(entry)
 
         data = {
-            "version": 7,
+            "version": 8,
             "rows": rows,
             "enemy": {
                 "count": self.enemy_count_spin.value(),
@@ -2137,6 +2147,8 @@ class BattleSimulatorWindow(QMainWindow):
             },
             # 技能动画时长（秒）：类型键 → 数值，交互模拟页可调
             "anim_times": self._anim_times_config(),
+            # 自动推进：动画播完后自动轮转到下个行动者（无需按空格）
+            "auto_advance": self._auto_advance_enabled(),
             "enemy_attacks": [asdict(a) for a in self._collect_enemy_attacks()],
         }
         try:
@@ -2152,12 +2164,13 @@ class BattleSimulatorWindow(QMainWindow):
         """加载缓存配置（存在且可解析时覆盖默认配置）。
 
         队伍列迁移（星魂列在遗器列之后）：
-        - version 7：当前格式（在 v6 基础上新增 skills.anim_times 技能动画时长）；
+        - version 8：当前格式（在 v7 基础上新增 auto_advance 自动推进开关）；
+        - version 7：列结构同 v8，另外含 anim_times 技能动画时长；
         - version 6：列结构同 v7（名称 / 光锥 / 遗器 / 星魂 / 12 属性），直接读取；
         - version 5：星魂在最后一列，属性列号 +1；
         - version 2~4：15 列（无遗器列、星魂在最后），属性列号 +2；
         - 更早的列表格式（13 列，无光锥与遗器列），属性列号 +3。
-        其余配置（怪物/战斗参数/技能等级/动画时长）为尽力加载，损坏字段回退默认。
+        其余配置（怪物/战斗参数/技能等级/动画时长/自动推进）为尽力加载，损坏字段回退默认。
         """
         if not CONFIG_PATH.exists():
             return
@@ -2194,7 +2207,7 @@ class BattleSimulatorWindow(QMainWindow):
 
         # ── 队伍表格 ──────────────────────────────
         version = data.get("version")
-        if version in (6, 7) and isinstance(data.get("rows"), list):
+        if version in (6, 7, 8) and isinstance(data.get("rows"), list):
             rows = data["rows"]
         elif version == 5 and isinstance(data.get("rows"), list):
             rows = data["rows"]
@@ -2302,6 +2315,13 @@ class BattleSimulatorWindow(QMainWindow):
                 global_spin.blockSignals(True)
                 global_spin.setValue(values.pop())
                 global_spin.blockSignals(False)
+
+        # ── 自动推进（v8 新增；缺失时默认关闭）──────────────
+        auto_check = getattr(self, "auto_advance_check", None)
+        if auto_check is not None:
+            auto_check.blockSignals(True)
+            auto_check.setChecked(bool(data.get("auto_advance", False)))
+            auto_check.blockSignals(False)
 
         # ── 敌方攻击配置 ──────────────────────────
         attacks = data.get("enemy_attacks")
@@ -2667,6 +2687,8 @@ class BattleSimulatorWindow(QMainWindow):
         self.btn_rewind.setEnabled(True)
         self.interactive_log_table.setRowCount(0)
         self._update_interactive_display()
+        # 自动推进开启时：开局若干段动画播完后自动轮到第一个行动者
+        self._maybe_auto_advance()
 
     # ── 技能动画时间 / 动画窗口 ──────────────────────
 
@@ -2725,6 +2747,8 @@ class BattleSimulatorWindow(QMainWindow):
             self._interactive_snapshots.append(sim.snapshot())
             self._interactive_old_logs = []
             self._update_interactive_display()
+            # 自动推进：动画播完后直接轮到下个行动者
+            self._maybe_auto_advance()
             return
         # 仍在播（或刚进入下一段）：轻量刷新，避免每 100ms 重建日志表格
         self._update_interactive_display(light=True)
@@ -2739,6 +2763,45 @@ class BattleSimulatorWindow(QMainWindow):
         self._interactive_snapshots.append(sim.snapshot())
         self._interactive_old_logs = []
         self._update_interactive_display()
+        self._maybe_auto_advance()
+
+    # ── 自动推进 ─────────────────────────────────────
+
+    def _auto_advance_enabled(self) -> bool:
+        check = getattr(self, "auto_advance_check", None)
+        return bool(check is not None and check.isChecked())
+
+    def _on_auto_advance_toggled(self, checked: bool) -> None:
+        """勾选/取消自动推进：写回缓存，并在空闲时立即开始推进。"""
+        if getattr(self, "_anim_ready", False):
+            self._save_config()
+        self._update_interactive_display()
+        if checked:
+            self._maybe_auto_advance()
+
+    def _maybe_auto_advance(self) -> None:
+        """自动推进：动画链播完后自动轮到下个行动者（自动单位连续行动）。
+
+        只在「角色回合」停下等玩家按 Q/E；战斗结束或动画播放中不做任何事。
+        """
+        if getattr(self, "_auto_advancing", False):
+            return
+        if not self._auto_advance_enabled() or not self._interactive_active:
+            return
+        self._auto_advancing = True
+        try:
+            for _ in range(30):  # 安全上限：防止连续自动单位死循环
+                sim = self._interactive_sim
+                if sim is None or not self._interactive_active or sim.is_anim_playing:
+                    return
+                if not sim.action_queue.entries:
+                    return
+                actor = sim.action_queue.next_actor()
+                if sim.pending_av_actor == actor.unit_id and not sim.is_auto_unit(actor):
+                    return  # 轮到角色：等玩家选择技能
+                self._interactive_advance()
+        finally:
+            self._auto_advancing = False
 
     def _interactive_step(self, skill_type: SkillType) -> None:
         """交互模式：当前角色执行普攻/战技。"""
@@ -2803,6 +2866,9 @@ class BattleSimulatorWindow(QMainWindow):
             # 技能动画开始播放：启动倒计时，期间可插入终结技
             self._start_anim_timer()
         self._update_interactive_display()
+        if not sim.is_anim_playing:
+            # 该技能没有动画段：回合已结束，自动推进可直接轮转
+            self._maybe_auto_advance()
 
     def _interactive_advance(self) -> None:
         """交互模式：推进怪物/阿哈自动行动；动画播放中则提前结束动画。"""
@@ -2990,7 +3056,9 @@ class BattleSimulatorWindow(QMainWindow):
 
         # 更新按钮状态
         is_active = self._interactive_active
+        auto_advance = self._auto_advance_enabled()
         self.btn_advance.setEnabled(False)
+        self.btn_advance.setText("推进（空格）")
         self.btn_normal.setEnabled(False)
         self.btn_skill.setEnabled(False)
         # 终结技按钮：仅在能量满时启用
@@ -3007,17 +3075,17 @@ class BattleSimulatorWindow(QMainWindow):
         if is_active and sim.action_queue.entries:
             actor = sim.action_queue.next_actor()
             if sim.is_anim_playing:
-                # 动画播放中：只能插入终结技，或按空格提前结束动画
+                # 动画播放中：可插入终结技，或按空格跳过整条动画链
                 self.btn_advance.setEnabled(True)
                 self.btn_advance.setText("结束动画（空格）")
             elif sim.pending_av_actor != actor.unit_id:
-                # 待推进（战斗开始 / 行动完成）：按推进键轮到下个行动者
-                self.btn_advance.setEnabled(True)
-                self.btn_advance.setText("推进（空格）")
+                # 待推进（战斗开始 / 行动完成）：自动推进开启时无需手动
+                self.btn_advance.setEnabled(not auto_advance)
+                self.btn_advance.setText("自动推进中…" if auto_advance else "推进（空格）")
             elif sim.is_auto_unit(actor):
-                # 轮到怪物/阿哈/倒计时：按推进键执行其行动
-                self.btn_advance.setEnabled(True)
-                self.btn_advance.setText("行动（空格）")
+                # 轮到怪物/阿哈/倒计时：自动推进开启时由它自动行动
+                self.btn_advance.setEnabled(not auto_advance)
+                self.btn_advance.setText("自动行动中…" if auto_advance else "行动（空格）")
             else:
                 self.btn_normal.setEnabled(True)
                 # 战技按钮：SP 不足时禁用（战技不耗 SP 的角色不受限）
@@ -3790,6 +3858,9 @@ class BattleSimulatorWindow(QMainWindow):
 
         # 空格/回车：推进（怪物行动 / 角色行动后轮转到下个行动者）
         if key in (Qt.Key_Space, Qt.Key_Return):
+            if self._auto_advance_enabled() and not sim.is_anim_playing:
+                # 自动推进开启：无需手动推进（动画播放中仍可用于跳过动画）
+                return
             self._interactive_advance()
             return
 

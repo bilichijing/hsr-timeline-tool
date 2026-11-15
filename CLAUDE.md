@@ -54,7 +54,7 @@ python verify_api.py
   - `characters/`、`lightcones/`、`relics/` — 三类**效果模块**（见下节）。
 
 - **`src/ui/`** — PySide6 界面：
-  - `battle_simulator.py` — 约 4000 行的主窗口（`BattleSimulatorWindow(QMainWindow)`），侧栏 + **7 个 Tab**（配置 / 交互模拟 / 行动日志 / AV 时间轴 / 伤害占比 / 伤害明细 / 汇总）。队伍表 **16 列**（名称 / 光锥 / 遗器 / 星魂 + 12 项属性），双击前三列分别触发三种选择器：名称 → `CharacterPickerDialog`、光锥 → `LightconePickerDialog`、遗器 → `RelicConfigDialog`。真实数据未就绪时回退到 `core.character_factory.make_preset_character()`。队伍配置存 `./cache/team_config.json`（**version 7**，v2~v6 会自动迁移列号；v7 新增 `anim_times`）。交互模拟页顶部有「技能动画时间（秒）」：**「统一设置」输入框 +「全部设为该值」按钮**（`_apply_global_anim_time()` 一键统一 6 类，之后仍可逐类调整）+ 6 个 `self.anim_time_spins` 数值框，改动立即作用于运行中的模拟并写回缓存。
+  - `battle_simulator.py` — 约 4100 行的主窗口（`BattleSimulatorWindow(QMainWindow)`），侧栏 + **7 个 Tab**（配置 / 交互模拟 / 行动日志 / AV 时间轴 / 伤害占比 / 伤害明细 / 汇总）。队伍表 **16 列**（名称 / 光锥 / 遗器 / 星魂 + 12 项属性），双击前三列分别触发三种选择器：名称 → `CharacterPickerDialog`、光锥 → `LightconePickerDialog`、遗器 → `RelicConfigDialog`。真实数据未就绪时回退到 `core.character_factory.make_preset_character()`。队伍配置存 `./cache/team_config.json`（**version 8**，v2~v7 会自动迁移列号；v7 新增 `anim_times`、v8 新增 `auto_advance`）。交互模拟页顶部有「技能动画时间（秒）」：**「统一设置」输入框 +「全部设为该值」按钮**（`_apply_global_anim_time()` 一键统一 6 类，之后仍可逐类调整）+ 6 个 `self.anim_time_spins` 数值框，改动立即作用于运行中的模拟并写回缓存。操作区有 **「自动推进」复选框 `self.auto_advance_check`**：开启后动画链播完自动轮转（`_maybe_auto_advance()`，自动单位连续行动，只在角色回合停下），空格不再手动推进、仅在动画中用于跳过。
   - `theme.py` — 深色 QSS（`DARK_STYLE`）与颜色常量（`Colors`、`ELEMENT_COLORS`、`PATH_COLORS`），样式集中于此，不在控件里硬编码。
   - `widgets/` — 复用控件：`character_picker`（真实角色选择器，含图标下载）、`lightcone_picker`（光锥选择器 + 叠影 1~5）、`relic_picker`（遗器套装选择器）、`relic_config`（6 部位遗器配置：套装 / 主词条 / 副词条）、`timeline_gantt`（甘特图）、`damage_pie`、`sp_indicator`、`energy_orb`、`enemy_target`。
   - **面板计算只有一个入口** `BattleSimulatorWindow._apply_row_panel(row)`：角色详情加载完成、选光锥、配遗器、freesr 导入都调它（内部 `compute_panel_breakdown()` → `apply_lightcone_panel_bonus()` → `apply_relic_set_panel_bonus()`），改动面板逻辑不要另写分支。
@@ -111,6 +111,7 @@ python verify_api.py
   - 任何时刻只要 `anim_enabled` 且时长 > 0 就入队：**0 AV（战斗开始前）插终结技也会播它自己的动画**，播完不结束任何回合（没有延迟的回合结束），AV 不变；战斗开始时 `on_battle_start` 里的秘技进战演出同样会入队（`setup()` 末尾 flush）。
 - `anim_insertions`：本次行动内插入的终结技次数（新行动动画入队时清零），界面展示用。
 - `tick_animation(dt)` 递减队首剩余时间，归零时 `finish_animation()`（弹出一段；队列空则执行延迟的回合结束）；`finish_all_animations()` 一次播完整条链（`step()` / `run()` 的兜底入口）；`step()` 开头会先播完残留动画。界面用 100ms `QTimer` 驱动，超时逐段推进；空格 = 结束整条动画链。
+- **自动推进（UI 层）**：勾选 `auto_advance_check` 后，`_maybe_auto_advance()` 在「动画链播完 / 技能无动画 / 开始模拟 / 勾选开关」这几个时机把时间推进到下一个角色回合——期间自动单位（怪物 / 阿哈 / 倒计时 / 敌方攻击调度）连续行动，循环上限 30 次防死循环；角色回合停下等 Q/E。开启时空格不再推进（仅在动画播放中跳过动画），「推进」按钮禁用并显示"自动推进中…"。
 - `run()` 期间临时关闭 `anim_enabled`（`finally` 恢复），一次性模拟不受动画影响。
 - **语义变化（有意）**：`_end_turn()` 现在在追击链之后执行（旧实现是先 tick 回合结束、再跑 `on_skill_end`）。追击链因此能吃到「本回合」buff，改动涉及伤害数字时属预期。
 - 快照包含 `anim_queue` / `anim_insertions` / `_deferred_turn_unit`，回溯可还原"动画播放中"的中间态。
