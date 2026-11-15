@@ -263,6 +263,15 @@ class AnimationWindow:
 # ── 战斗模拟器 ────────────────────────────────────────────
 
 
+# 追加段动画：日志 action_type → (动画类型键, 展示名)
+# 追击攻击 / 忆灵技 / 秘技的日志由 make_follow_up_log() 创建，按此表登记动画段。
+_EXTRA_ANIM_KINDS: dict[str, tuple[str, str]] = {
+    "follow_up": ("follow_up", "追加攻击"),
+    "memo_skill": ("memo_dnskill", "忆灵技"),
+    "technique": ("technique", "秘技"),
+}
+
+
 class BattleEndReason(Enum):
     """战斗结束原因。"""
 
@@ -352,6 +361,9 @@ class BattleSimulator:
     # 动画链（FIFO）：队首正在播放，队尾是后插入的动画（如插队终结技）。
     # 主行动动画 defers_turn=True，整条链播完才执行回合结束结算。
     anim_queue: list[AnimationWindow] = field(default_factory=list)
+    # 本次技能结算中产生的追加段动画（追击攻击 / 忆灵技 / 秘技）：
+    # 先暂存，等该技能自己的动画段入队后按产生顺序追加到队尾。
+    _pending_anims: list[AnimationWindow] = field(default_factory=list, repr=False)
     # 最近一次行动内插入的终结技次数（新行动动画入队时清零，供界面展示）
     anim_insertions: int = 0
     # 被动画链延迟的回合结束结算（全部播完后执行）；存 unit_id 便于快照
@@ -454,6 +466,9 @@ class BattleSimulator:
                 entry.current_av = (AV_PER_ACTION / final_spd) * pull_factor
 
         self.pending_av_actor = None
+        # 战斗开始时由 on_battle_start 产生的秘技进战动画（交互模式）：
+        # 没有待结算的回合结束，播完就回到「待推进」
+        self._flush_pending_anims()
 
     def _grant_laugh_point(self, amount: float) -> None:
         """获得笑点（若为首次则阿哈入队）。"""
@@ -656,6 +671,8 @@ class BattleSimulator:
         # 动画链还开着就继续行动（界面来不及插队）：先把动画链播完 = 回合结束结算
         if self.anim_queue:
             self.finish_all_animations()
+        # 兜底：结算外残留的追加段（如模块在 on_turn_start 里创建的追击日志）
+        self._flush_pending_anims()
         if self.total_av >= self.max_av or self.current_turn >= self.max_turns:
             return None
         if not self.enemies:
@@ -745,9 +762,7 @@ class BattleSimulator:
         )
 
         log = self._resolve_skill(char, skill, action, entry=None, is_turn=False)
-        # 插入的终结技：伤害已立即结算，动画排到动画链队尾（外层播完再播它）
-        if log is not None:
-            self._enqueue_ult_animation(char, skill)
+        # 动画在 _resolve_skill 末尾入队（含该终结技自身触发的追击链段）
         return log
 
     def snapshot(self) -> dict:
@@ -796,6 +811,7 @@ class BattleSimulator:
         self.action_token = snap.get("action_token", 0)
         self.anim_queue = copy.deepcopy(snap.get("anim_queue") or [])
         self.anim_insertions = int(snap.get("anim_insertions", 0) or 0)
+        self._pending_anims = []
         self._deferred_turn_unit = snap.get("deferred_turn_unit")
         # 恢复随机数发生器状态（旧快照无此字段则用种子重置）
         self._rng = random.Random(self.rng_seed)
@@ -1127,9 +1143,12 @@ class BattleSimulator:
 
         if is_turn:
             # 主伤害 + 追击链已结算完毕 → 结束回合；
-            # 若该技能配置了动画时长（交互模式），改为开窗口延迟回合结束，
-            # 窗口内可插入终结技（见 AnimationWindow / finish_animation）。
+            # 若该技能配置了动画时长（交互模式），改为入队动画、延迟回合结束，
+            # 动画播放期间可插入终结技（见 AnimationWindow / finish_animation）。
             self._end_turn_or_open_window(char, skill)
+        else:
+            # 插入的终结技：动画追加到队尾（伤害已立即结算）
+            self._enqueue_ult_animation(char, skill)
 
         return log
 
@@ -1513,6 +1532,8 @@ class BattleSimulator:
             notes=notes,
         )
         self.logs.append(log)
+        # 追击攻击 / 忆灵技 / 秘技也各占一段动画（排队等本技能动画播完）
+        self.queue_extra_anim(actor, action_type, len(self.logs) - 1)
         return log
 
     def advance_av(self) -> float:
@@ -1578,23 +1599,59 @@ class BattleSimulator:
         """行动结算完毕：按动画时长决定「立即结束回合」还是「入队延迟结束」。
 
         主行动动画 ``defers_turn=True``：整条动画链播完后才执行回合结束结算。
+        本行动内产生的追击 / 忆灵 / 秘技动画（``_pending_anims``）排在主行动动画之后。
         """
         duration = self.anim_time_for(skill) if self.anim_enabled else 0.0
-        if duration > 0:
+        if duration > 0 or self._pending_anims:
             self.anim_insertions = 0
-            self.anim_queue.append(AnimationWindow(
-                unit_id=char.unit_id,
-                actor_name=char.name,
-                skill_type=skill.skill_type.name.lower(),
-                skill_name=skill.name,
-                duration=duration,
-                remaining=duration,
-                defers_turn=True,
-                log_index=len(self.logs) - 1,
-            ))
+            if duration > 0:
+                self.anim_queue.append(AnimationWindow(
+                    unit_id=char.unit_id,
+                    actor_name=char.name,
+                    skill_type=skill.skill_type.name.lower(),
+                    skill_name=skill.name,
+                    duration=duration,
+                    remaining=duration,
+                    defers_turn=True,
+                    log_index=len(self.logs) - 1,
+                ))
+            self._flush_pending_anims()
             self._deferred_turn_unit = char.unit_id
             return
         self._end_turn(char)
+
+    def queue_extra_anim(self, actor: CharacterUnit, action_type: str, log_index: int) -> None:
+        """把「追击攻击 / 忆灵技 / 秘技」的日志登记为一段待播动画。
+
+        由 ``make_follow_up_log()`` 自动调用；动画段先暂存，等本技能自己的动画段
+        入队后再追加（保证「主行动 → 追击链 → 插队终结技」的播放顺序）。
+        """
+        if not self.anim_enabled:
+            return
+        kind = _EXTRA_ANIM_KINDS.get(action_type)
+        if kind is None:
+            return
+        key, label = kind
+        duration = max(0.0, float(self.anim_times.get(key, 0.0)))
+        if duration <= 0:
+            return
+        self._pending_anims.append(AnimationWindow(
+            unit_id=actor.unit_id,
+            actor_name=actor.name,
+            skill_type=key,
+            skill_name=label,
+            duration=duration,
+            remaining=duration,
+            defers_turn=False,
+            log_index=log_index,
+        ))
+
+    def _flush_pending_anims(self) -> None:
+        """把暂存的追击 / 忆灵 / 秘技动画按产生顺序追加到动画链队尾。"""
+        if not self._pending_anims:
+            return
+        self.anim_queue.extend(self._pending_anims)
+        self._pending_anims = []
 
     def _enqueue_ult_animation(self, char: CharacterUnit, skill: Skill) -> None:
         """插入的终结技：伤害已立即结算，把它的动画排到动画链队尾。
@@ -1604,19 +1661,20 @@ class BattleSimulator:
         if not self.anim_enabled:
             return
         duration = self.anim_time_for(skill)
-        if duration <= 0:
-            return
-        self.anim_insertions += 1
-        self.anim_queue.append(AnimationWindow(
-            unit_id=char.unit_id,
-            actor_name=char.name,
-            skill_type=skill.skill_type.name.lower(),
-            skill_name=skill.name,
-            duration=duration,
-            remaining=duration,
-            defers_turn=False,
-            log_index=len(self.logs) - 1,
-        ))
+        if duration > 0:
+            self.anim_insertions += 1
+            self.anim_queue.append(AnimationWindow(
+                unit_id=char.unit_id,
+                actor_name=char.name,
+                skill_type=skill.skill_type.name.lower(),
+                skill_name=skill.name,
+                duration=duration,
+                remaining=duration,
+                defers_turn=False,
+                log_index=len(self.logs) - 1,
+            ))
+        # 终结技自身触发的追击链动画排在它后面
+        self._flush_pending_anims()
 
     def finish_animation(self) -> bool:
         """结束队首那一段动画（播完或手动跳过）。

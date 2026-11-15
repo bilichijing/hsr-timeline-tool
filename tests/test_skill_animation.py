@@ -279,6 +279,83 @@ class TestUltInsertion:
 # ── 与一次性模拟 / 快照的交互 ────────────────────────────
 
 
+class _FollowUpStub:
+    """最小模块桩：在 on_skill_end 里追加一条追击 / 忆灵 / 秘技日志。"""
+
+    def __init__(self, action_type: str = "follow_up") -> None:
+        self.action_type = action_type
+        self.calls = 0
+
+    def on_skill_end(self, sim, char, skill, action, target, log) -> None:
+        self.calls += 1
+        sim.make_follow_up_log(char, target, notes="测试追加", action_type=self.action_type)
+
+
+class TestExtraAnimations:
+    """追击攻击 / 忆灵技 / 秘技也各占一段动画，排在本次技能动画之后。"""
+
+    def _sim_with_stub(self, action_type: str = "follow_up", anim_times: dict | None = None):
+        sim = _sim(anim_times=anim_times or {
+            "normal": 1.0, "ultra": 2.0, "follow_up": 0.5, "memo_dnskill": 0.7,
+        })
+        stub = _FollowUpStub(action_type)
+        sim.char_modules[sim.characters[0].unit_id] = stub
+        return sim, stub
+
+    def test_follow_up_queued_after_action(self):
+        sim, stub = self._sim_with_stub()
+        _act(sim)
+        assert stub.calls == 1
+        assert [w.skill_type for w in sim.anim_queue] == ["normal", "follow_up"]
+        segment = sim.anim_queue[1]
+        assert segment.duration == pytest.approx(0.5)
+        assert segment.skill_name == "追加攻击"
+        assert segment.defers_turn is False
+
+    def test_memo_skill_queued(self):
+        sim, _ = self._sim_with_stub("memo_skill")
+        _act(sim)
+        assert [w.skill_type for w in sim.anim_queue] == ["normal", "memo_dnskill"]
+        assert sim.anim_queue[1].skill_name == "忆灵技"
+        assert sim.anim_queue[1].duration == pytest.approx(0.7)
+
+    def test_follow_up_defers_turn_when_main_has_no_anim(self):
+        sim, _ = self._sim_with_stub(anim_times={"normal": 0.0, "follow_up": 0.5})
+        _act(sim)
+        # 主行动没动画，但追击有 → 仍需延迟回合结束
+        assert sim.is_anim_playing
+        assert [w.skill_type for w in sim.anim_queue] == ["follow_up"]
+        assert sim.characters[0].buff_mgr.in_self_turn is True
+        sim.finish_animation()
+        assert not sim.is_anim_playing
+        assert sim.characters[0].buff_mgr.in_self_turn is False
+
+    def test_ult_follow_up_queued_after_ult(self):
+        sim, _ = self._sim_with_stub()
+        sim.characters[0].energy = 400.0
+        sim.execute_ultra(0, target_id="enemy1")
+        assert [w.skill_type for w in sim.anim_queue] == ["ultra", "follow_up"]
+
+    def test_zero_duration_extra_is_skipped(self):
+        sim, _ = self._sim_with_stub(anim_times={"normal": 1.0, "follow_up": 0.0})
+        _act(sim)
+        assert [w.skill_type for w in sim.anim_queue] == ["normal"]
+
+    def test_step_drains_leftover_extra_anim(self):
+        """兜底：结算外残留的追加段在 step() 开头被播完，不会卡住行动。"""
+        sim, _ = self._sim_with_stub()
+        _act(sim)
+        sim.make_follow_up_log(sim.characters[0], sim.enemies[0])  # 结算外追加
+        assert [w.skill_type for w in sim.anim_queue] == ["normal", "follow_up"]
+        # 直接 step：先播完旧链；残留追击段排在 char2 的行动动画之前，
+        # char2 自己的追击段再排在它后面
+        sim.step(PlayerAction(unit_id="char2", skill_type=SkillType.NORMAL, target_id="enemy1"))
+        assert [w.unit_id for w in sim.anim_queue] == ["char1", "char2", "char2"]
+        assert [w.skill_type for w in sim.anim_queue] == [
+            "follow_up", "normal", "follow_up",
+        ]
+
+
 class TestAnimWithRunAndSnapshot:
     def test_run_ignores_animation(self):
         sim = _sim(anim_enabled=True, anim_times={"normal": 1.0, "skill": 1.0})
