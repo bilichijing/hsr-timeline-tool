@@ -471,6 +471,55 @@ class TestA4:
         # 30（A4 战斗开始）+ 20（普攻回能），无 A4 额外回能
         assert char.energy == pytest.approx(A4_START + 20)
 
+    def _make_anim_sim(self, **anim_times):
+        """带动画链的模拟（交互模式），用于验证"回能延迟到动画播完"。"""
+        char, ally = _make_tribbie(), _make_ally()
+        sim = BattleSimulator(
+            characters=[char, ally],
+            enemies=[_make_enemy()],
+            max_av=100000,
+            anim_enabled=True,
+            anim_times=dict(anim_times),
+        )
+        sim.setup()
+        return sim, char
+
+    def test_ally_attack_regen_after_animation(self):
+        """动画播放期间不回能，整条动画链播完后才 +1.5。"""
+        sim, char = self._make_anim_sim(normal=1.0)
+        _act(sim, "tribbie", SkillType.NORMAL)   # 缇宝先行动（她的攻击不触发 A4）
+        sim.finish_all_animations()
+        before = char.energy
+        _act(sim, "ally", SkillType.NORMAL)      # 队友普攻（动画 1.0s）
+        assert sim.is_anim_playing
+        assert char.energy == pytest.approx(before)        # 动画未播完：不回能
+        sim.tick_animation(1.1)                            # 播完
+        assert not sim.is_anim_playing
+        assert char.energy == pytest.approx(before + A4_HIT)
+
+    def test_ally_attack_regen_immediate_without_animation(self):
+        """没有动画（时长 0 / 非交互模式）时回能立即到账。"""
+        sim, char = self._make_anim_sim(normal=0.0)
+        _act(sim, "tribbie", SkillType.NORMAL)
+        before = char.energy
+        _act(sim, "ally", SkillType.NORMAL)
+        assert not sim.is_anim_playing
+        assert char.energy == pytest.approx(before + A4_HIT)
+
+    def test_regen_deferred_until_ult_animation_ends(self):
+        """插入的终结技（0 AV，无回合结束）也会等它的动画播完再回能。"""
+        sim, char = self._make_anim_sim(ultra=1.0)
+        ally = sim.characters[1]
+        ally.energy = ally.base_stats.energy_max
+        before = char.energy
+        sim.execute_ultra(1)                               # 队友终结技插队
+        assert sim.is_anim_playing
+        # 天赋追击（队友终结技触发）立即回能 5；A4 的 1.5 仍在延迟中
+        after_ult = char.energy
+        assert after_ult == pytest.approx(before + 5)
+        sim.finish_animation()                             # 播完终结技动画
+        assert char.energy == pytest.approx(after_ult + A4_HIT)
+
 
 # ── 天赋（队友终结技触发追击）─────────────────────────────
 

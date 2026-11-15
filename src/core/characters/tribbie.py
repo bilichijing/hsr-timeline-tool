@@ -265,10 +265,12 @@ class TribbieModule(CharacterModule):
                 self._action_stats[action_token] = char.final_stats()
 
         # 【岔路旁的小石子】：我方其他目标攻击（按行动，缇宝自己不算）回能
+        # 回能延迟到本次行动的动画链播完后发放（sim.defer_energy），
+        # 与游戏内"攻击动画播完才回能"一致
         if attacker.unit_id != self.unit_id and action_token not in self._a4_tokens:
             self._a4_tokens.add(action_token)
             if self.a4_hit_energy:
-                sim.recover_energy(char, self.a4_hit_energy)
+                sim.defer_energy(char, self.a4_hit_energy)
 
     def on_skill_end(
         self,

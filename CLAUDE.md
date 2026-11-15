@@ -1,4 +1,4 @@
-# CLAUDE.md
+﻿# CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 446 个用例：442 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 449 个用例：445 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -94,7 +94,7 @@ python verify_api.py
 
 **行动令牌**：`sim.action_token` 每次技能施放（`_resolve_skill`）递增；一次行动的主伤害与追击链共享同一令牌，模块可用 `sim.begin_new_action()` 主动开启新行动。`on_attack_hit` 分发时传入**冻结令牌**（`hit_token` / `sim.frozen_action_token`）——按"行动"去重必须用它，读 `sim.action_token` 会在连锁（T→T+1→T+2）时误判。
 
-**模块可用 API**：`deal_damage(...)`（含 `secondary_skill_type`；`is_attack=False` 表示"附加伤害 ≠ 攻击"，不触发 `on_attack_hit` 与 NEXT_ATTACK tick；`stats` 传命中时面板快照）、`deal_true_damage`、`heal`、`recover_energy(char, amount, fixed=)`、`make_follow_up_log`、`random_enemy()`（固定种子，多敌人随机目标可复现）、`add_countdown(owner, speed=, name=)`、`is_auto_unit(actor)`。
+**模块可用 API**：`deal_damage(...)`（含 `secondary_skill_type`；`is_attack=False` 表示"附加伤害 ≠ 攻击"，不触发 `on_attack_hit` 与 NEXT_ATTACK tick；`stats` 传命中时面板快照）、`deal_true_damage`、`heal`、`recover_energy(char, amount, fixed=)`、`make_follow_up_log`、`defer_energy(char, amount)`（暂存能量，本次行动动画链播完后发放）、`random_enemy()`（固定种子，多敌人随机目标可复现）、`add_countdown(owner, speed=, name=)`、`is_auto_unit(actor)`。
 
 ## 技能解析细节
 
