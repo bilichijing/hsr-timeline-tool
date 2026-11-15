@@ -368,6 +368,8 @@ class BattleSimulator:
     anim_insertions: int = 0
     # 被动画链延迟的回合结束结算（全部播完后执行）；存 unit_id 便于快照
     _deferred_turn_unit: str | None = field(default=None, repr=False)
+    # 已完成「回合开始结算」的单位（每回合只执行一次 buff tick + on_turn_start 钩子）
+    _turn_started_unit: str | None = field(default=None, repr=False)
 
     @property
     def anim_window(self) -> AnimationWindow | None:
@@ -466,6 +468,7 @@ class BattleSimulator:
                 entry.current_av = (AV_PER_ACTION / final_spd) * pull_factor
 
         self.pending_av_actor = None
+        self._turn_started_unit = None
         # 战斗开始时由 on_battle_start 产生的秘技进战动画（交互模式）：
         # 没有待结算的回合结束，播完就回到「待推进」
         self._flush_pending_anims()
@@ -787,6 +790,7 @@ class BattleSimulator:
             "anim_queue": copy.deepcopy(self.anim_queue),
             "anim_insertions": self.anim_insertions,
             "deferred_turn_unit": self._deferred_turn_unit,
+            "turn_started_unit": self._turn_started_unit,
             "rng_state": self._rng.getstate() if hasattr(self, "_rng") else None,
             "crit_rng_state": self._crit_rng.getstate() if hasattr(self, "_crit_rng") else None,
         }
@@ -813,6 +817,7 @@ class BattleSimulator:
         self.anim_insertions = int(snap.get("anim_insertions", 0) or 0)
         self._pending_anims = []
         self._deferred_turn_unit = snap.get("deferred_turn_unit")
+        self._turn_started_unit = snap.get("turn_started_unit")
         # 恢复随机数发生器状态（旧快照无此字段则用种子重置）
         self._rng = random.Random(self.rng_seed)
         rng_state = snap.get("rng_state")
@@ -881,17 +886,8 @@ class BattleSimulator:
         entry: ActionEntry,
     ) -> None:
         """角色执行操作。"""
-        # 回合开始
-        char.buff_mgr.begin_turn()
-        char.buff_mgr.tick_turn_start()
-        # 回合开始钩子（模块在此做自身回合计时，如缇宝结界剩余回合 -1）
-        for module in self.char_modules.values():
-            self._dispatch_hook(module, "on_turn_start", self, char)
-        lc_module = self.lightcone_modules.get(char.unit_id)
-        if lc_module is not None:
-            self._dispatch_lightcone_hook(lc_module, "on_turn_start", self, char)
-        for relic_module in self.relic_modules.get(char.unit_id, []):
-            self._dispatch_relic_hook(relic_module, "on_turn_start", self, char)
+        # 回合开始（幂等：交互模式下推进到该行动者时已执行过）
+        self._begin_turn(char)
 
         # 获取技能
         skill: Skill | None = None
@@ -1536,6 +1532,29 @@ class BattleSimulator:
         self.queue_extra_anim(actor, action_type, len(self.logs) - 1)
         return log
 
+    def _begin_turn(self, char: CharacterUnit) -> None:
+        """回合开始结算（每个回合只执行一次）。
+
+        内容：`buff_mgr.begin_turn()` + `tick_turn_start()`（持续回合 -1）+
+        `on_turn_start` 钩子（模块自身的回合计时）。
+
+        交互模式下在「推进到该行动者」时就执行（`advance_av()`），所以玩家还没
+        选技能就能看到【神启】【雨过天晴】等剩余回合已减少；`run()` / 直接
+        `step()` 时由 `_character_act()` 兜底触发，行为与旧版一致。
+        """
+        if self._turn_started_unit == char.unit_id:
+            return
+        self._turn_started_unit = char.unit_id
+        char.buff_mgr.begin_turn()
+        char.buff_mgr.tick_turn_start()
+        for module in self.char_modules.values():
+            self._dispatch_hook(module, "on_turn_start", self, char)
+        lc_module = self.lightcone_modules.get(char.unit_id)
+        if lc_module is not None:
+            self._dispatch_lightcone_hook(lc_module, "on_turn_start", self, char)
+        for relic_module in self.relic_modules.get(char.unit_id, []):
+            self._dispatch_relic_hook(relic_module, "on_turn_start", self, char)
+
     def advance_av(self) -> float:
         """交互模式：手动推进时间到下一个行动者的位置（如 200 → 250）。
 
@@ -1552,6 +1571,13 @@ class BattleSimulator:
             return 0.0  # 已推进到该行动者
         self.total_av += actor.current_av
         self.pending_av_actor = actor.unit_id
+        # 轮到角色：立即执行「回合开始」结算（buff 剩余回合 -1、on_turn_start 钩子），
+        # 这样玩家还没按 Q/E 就能看到【神启】【雨过天晴】等已减少一回合。
+        # 自动单位（怪物 / 阿哈 / 倒计时 / 敌方攻击）没有回合开始结算。
+        if not self.is_auto_unit(actor):
+            char = self._get_character(actor.unit_id)
+            if char is not None:
+                self._begin_turn(char)
         return actor.current_av
 
     def begin_new_action(self) -> None:
@@ -1588,6 +1614,9 @@ class BattleSimulator:
         """
         char.buff_mgr.tick_turn_end()
         char.buff_mgr.end_turn()
+        self._turn_started_unit = None  # 下一个回合重新执行「回合开始」结算
+        # 时间停在本次行动位置：要按推进才轮到下个行动者（即使队列里还是同一个人）
+        self.pending_av_actor = None
         lc_module = self.lightcone_modules.get(char.unit_id)
         if lc_module is not None:
             self._dispatch_lightcone_hook(lc_module, "on_turn_end", self, char)

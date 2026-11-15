@@ -1,4 +1,4 @@
-﻿# CLAUDE.md
+# CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 440 个用例：436 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 446 个用例：442 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -42,7 +42,7 @@ python verify_api.py
 
 - **`src/core/`** — 业务核心，**不得导入任何 PySide6 代码**，可独立测试：
   - `av_system.py` — 行动值系统。`AV_PER_ACTION = 10000.0`；`ActionQueue.advance()` **不接受参数**，返回 `(行动者, 消耗 AV)` 并重置行动者 AV；`apply_push(id, rate)` / `apply_pull(id, rate)`；`update_speed(id, new_speed, advance_rate=0, delay_rate=0)` 按官方换速公式调整剩余 AV。`unit_id` 是字符串（`"enemy1"`、`"__aha__"`、`"__countdown_<uid>__"`、`"__enemy_attack_N__"`）。
-  - `simulator.py` — 战斗模拟引擎（约 2000 行）。`setup()` 必须先调；`run(actions)` 一次性跑完（到 `max_av` 默认 300）；`step(action)` 交互步进；`advance_av()` 交互模式手动推进时间（幂等，用 `pending_av_actor` 去重）；`execute_ultra(char_index)` 终结技插队（不推进队列、不消耗回合）；`snapshot()`/`restore()` 快照回溯。setup 顺序：**光锥模块 → 遗器模块 → 角色模块**，最后用最终速度重算初始 AV（保留战前拉条比例）。**技能动画链**：`anim_times`（类型键 → 秒）、`anim_enabled`、`anim_queue`（FIFO，`anim_window` = 队首）、`anim_insertions`、`anim_time_for()`、`tick_animation(dt)`、`finish_animation()`、`finish_all_animations()`、`queue_extra_anim()`；回合结束结算集中在 `_end_turn(char)`，由 `_end_turn_or_open_window()` 决定立即执行还是延迟到整条链播完。
+  - `simulator.py` — 战斗模拟引擎（约 2000 行）。`setup()` 必须先调；`run(actions)` 一次性跑完（到 `max_av` 默认 300）；`step(action)` 交互步进；`advance_av()` 交互模式手动推进时间（幂等，用 `pending_av_actor` 去重；**推进到角色时执行 `_begin_turn()`**）；`execute_ultra(char_index)` 终结技插队（不推进队列、不消耗回合）；`snapshot()`/`restore()` 快照回溯。setup 顺序：**光锥模块 → 遗器模块 → 角色模块**，最后用最终速度重算初始 AV（保留战前拉条比例）。**技能动画链**：`anim_times`（类型键 → 秒）、`anim_enabled`、`anim_queue`（FIFO，`anim_window` = 队首）、`anim_insertions`、`anim_time_for()`、`tick_animation(dt)`、`finish_animation()`、`finish_all_animations()`、`queue_extra_anim()`；回合结束结算集中在 `_end_turn(char)`（清空 `_turn_started_unit` 与 `pending_av_actor`），由 `_end_turn_or_open_window()` 决定立即执行还是延迟到整条链播完。**回合开始结算** `_begin_turn(char)`：`buff_mgr.begin_turn()` + `tick_turn_start()` + `on_turn_start` 钩子，`_turn_started_unit` 保证每回合只执行一次——交互模式在推进到该角色时触发（不用等按 Q/E），`run()`/直接 `step()` 由 `_character_act()` 兜底。
   - `damage.py` — 伤害公式 `calculate_damage(DamageContext)`；`DamageType` 六类：`NORMAL`/`BREAK`/`SUPER_BREAK`/`DOT`/`ELATION`/`TRUE`；另有 `build_enemy_resistance()`、`calc_resistance/calc_defense/calc_damage_reduction/calc_crit_zone/calc_crit_expectation/calc_laugh_zone` 等分乘区函数。
   - `stats.py` — `BaseStats` / `StatBonus` / `FinalStats` / `StatCalculator.final()`。注意最终字段名是 `defense`（不是 `def_`），并有 `res_pen`、`elemental_dmg_bonus`、`follow_up_dmg_bonus`、`follow_up_crit_dmg_bonus`、`laugh_point`/`good_joke`/`elation_dmg`/`laugh_bonus`。
   - `buff.py` — `BuffDuration`（`PERMANENT`/`TURNS_SELF_START`/`TURNS_SELF_END`/`NEXT_ATTACK`/`ONCE`）、`StackRule`（`NO_STACK_SAME_NAME`/`NO_STACK_SAME_SOURCE`/`STACK_LIMIT_N`/`STACK_ALWAYS`）、`BuffManager`（`add`/`remove`/`remove_by_name`/`remove_debuffs`/`tick_turn_start`/`tick_turn_end`/`tick_attack`/`total_bonus`/`get_value`）。
