@@ -1,4 +1,4 @@
-# CLAUDE.md
+﻿# CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 438 个用例：434 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 440 个用例：436 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -72,6 +72,8 @@ python verify_api.py
 - `src/core/relics/` — `RelicSetModule`（`CHAR_ID` = SET_ID）。已实现 110 / 115 / 125 / 132 / 308 / 319 / 320 / 326；实例化时件数 `< 2` 的套装跳过，2 件 / 4 件由模块内部自判。**2 件套的无条件属性（生命上限 / 速度 / 回能 / 风伤 / 追击增伤）计入局外面板**（`freesr.RELIC_SET_PANEL_BONUSES` + `apply_relic_set_panel_bonus`），模块只实现条件 / 阈值效果与 4 件套——**两处不得重复挂载**。
 
 **约定**：模块状态字段必须是纯数据（str/int/float/list），不持有 sim/char 引用（`snapshot()` 用 deepcopy）；技能参数用 `module_params(skill, N, default)` 读取（`#N → params[N-1]`），数据缺失时 no-op 并在 `log.notes` 标注。
+
+**头像徽章（可选）**：模块可实现 `orb_badge() -> tuple[int, int] | None`（返回 `(剩余, 总数)`，`None` 不显示）+ `BADGE_COLOR`（hex 颜色），交互页能量球会在头像下方画彩色圆点——缇宝【结界】紫 `#B57DEE`、风堇【雨过天晴】绿 `#5FC97E`。已用 `charge` / `CHARGE_STYLE` 的模块（不死途追击充能、千冶天赋 "x/9"）优先，两者不共存于同一位置。
 
 **钩子（`characters/base.py`；光锥 / 遗器基类为其子集）**：
 

@@ -151,6 +151,24 @@ class TestHyacineSkills:
         memo_logs = [l for l in sim.logs if l.action_type == "memo_skill"]
         assert memo_logs
 
+    def test_orb_badge_tracks_sunny_turns(self):
+        """头像徽章：大招 buff【雨过天晴】剩余回合（绿），未生效时返回 None。"""
+        char = _make_hyacine()
+        sim = _make_sim(char)
+        module = _module(sim)
+        assert module.BADGE_COLOR == "#5FC97E"
+        assert module.orb_badge() is None          # 未放大招不显示
+        char.energy = 140
+        sim.execute_ultra(0, target_id="e1")
+        assert module.sunny_limit == 3
+        assert module.orb_badge() == (3, 3)
+        # 回合开始 -1
+        sim.step(PlayerAction(unit_id="hyacine", skill_type=SkillType.NORMAL, target_id="e1"))
+        assert module.orb_badge() == (2, 3)
+        # buff 到期后隐藏
+        module.sunny_turns = 0
+        assert module.orb_badge() is None
+
     def test_auto_heal_once_per_detection_and_sunny_extra(self):
         char = _make_hyacine()
         sim = _make_sim(char)

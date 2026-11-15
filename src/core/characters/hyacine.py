@@ -67,6 +67,7 @@ class HyacineModule(CharacterModule):
     # ── 治疗/增益 ──
     cumulative_healing: float = 0.0
     sunny_turns: int = 0
+    sunny_limit: int = 3             # 雨过天晴总回合数（放大招时记录，供头像徽章显示）
     tech_turns: int = 0
     memo_dmg_bonus: float = 0.0      # 天赋：治疗时小伊卡伤害提高
     memo_bonus_stacks: int = 0
@@ -74,6 +75,16 @@ class HyacineModule(CharacterModule):
     talent_params_cache: list[float] = []
     # 自动治疗判定快照
     _hp_snapshot: dict[str, float] = {}
+
+    # ── 头像徽章（交互页能量球）────────────────────────────
+    # 大招 buff【雨过天晴】剩余回合：绿色圆点（参考不死途追击充能徽章）
+    BADGE_COLOR = "#5FC97E"
+
+    def orb_badge(self) -> tuple[int, int] | None:
+        """头像下方圆点徽章：(雨过天晴剩余回合, 总回合)；未生效时返回 None。"""
+        if self.sunny_turns <= 0:
+            return None
+        return (self.sunny_turns, max(self.sunny_turns, self.sunny_limit))
 
     # ── 战斗开始 ─────────────────────────────────────
     def on_battle_start_setup(self, sim: BattleSimulator, char: CharacterUnit) -> None:
@@ -335,6 +346,7 @@ class HyacineModule(CharacterModule):
     def _apply_sunny_buffs(self, sim: BattleSimulator, char: CharacterUnit, skill: Skill) -> None:
         self._remove_sunny_buffs(sim)
         self.sunny_turns = int(_p(skill.params, 5, 3))
+        self.sunny_limit = max(1, self.sunny_turns)
         self._apply_max_hp_delta(
             sim, char,
             pct=_p(skill.params, 3, 0.15),

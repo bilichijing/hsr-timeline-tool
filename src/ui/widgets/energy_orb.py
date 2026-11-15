@@ -55,6 +55,7 @@ class EnergyOrbWidget(QWidget):
         self._charge: float | None = None
         self._max_charge: int = 3
         self._charge_text: tuple[int, int] | None = None  # (当前, 上限)，None 不显示
+        self._charge_color: str = ""  # 圆点颜色（空 = 默认紫；如缇宝结界紫、风堇大招 buff 绿）
         # 我方血量（头像下方血条）
         self._hp: float = 1.0
         self._hp_max: float = 1.0
@@ -98,11 +99,24 @@ class EnergyOrbWidget(QWidget):
         self._hp_max = maximum if maximum > 0 else 1.0
         self.update()
 
-    def set_charge(self, charge: float | None, max_charge: int = 3) -> None:
-        """设置追击充能指示（圆点模式，None 不显示；如不死途剩余充能）。"""
+    def set_charge(
+        self,
+        charge: float | None,
+        max_charge: int = 3,
+        color: str = "",
+    ) -> None:
+        """设置圆点徽章（None 不显示）。
+
+        Args:
+            charge: 当前值（实心圆点数）
+            max_charge: 圆点总数
+            color: 圆点颜色（空 = 默认紫）；如缇宝结界紫、风堇大招 buff 绿、
+                   不死途追击充能默认紫
+        """
         self._charge = charge
         self._charge_text = None  # 与文字模式互斥
         self._max_charge = max(1, max_charge)
+        self._charge_color = color or ""
         self.update()
 
     def set_charge_text(self, current: int | None, max_charge: int = 9) -> None:
@@ -280,7 +294,7 @@ class EnergyOrbWidget(QWidget):
         painter.drawText(name_rect, Qt.AlignCenter, self._name)
 
     def _draw_charge_badge(self, painter: QPainter, avatar_rect: QRectF) -> None:
-        """绘制追击充能徽章：黑色渐变背景 + 紫色圆点（空心/实心）。"""
+        """绘制圆点徽章：黑色渐变背景 + 圆点（剩余次数内实心、其余空心）。"""
         badge_h = 16
         badge_rect = QRectF(
             avatar_rect.left() + 1,
@@ -290,8 +304,10 @@ class EnergyOrbWidget(QWidget):
         )
         self._draw_badge_background(painter, badge_rect)
 
-        # 充能圆点：从左到右，剩余次数内实心、其余空心
-        purple = QColor(168, 130, 212)
+        # 圆点颜色：模块可指定（缇宝结界紫 / 风堇大招 buff 绿），默认紫色
+        dot_color = QColor(self._charge_color) if self._charge_color else QColor(168, 130, 212)
+        if not dot_color.isValid():
+            dot_color = QColor(168, 130, 212)
         dot_r = 3.0
         filled = int(round(self._charge or 0))
         filled = min(max(filled, 0), self._max_charge)
@@ -300,11 +316,11 @@ class EnergyOrbWidget(QWidget):
             cx = badge_rect.left() + spacing * (i + 1)
             cy = badge_rect.center().y()
             if i < filled:
-                painter.setBrush(QBrush(purple))
+                painter.setBrush(QBrush(dot_color))
                 painter.setPen(Qt.NoPen)
             else:
                 painter.setBrush(Qt.NoBrush)
-                painter.setPen(QPen(purple, 1))
+                painter.setPen(QPen(dot_color, 1))
             painter.drawEllipse(QPointF(cx, cy), dot_r, dot_r)
 
     def _draw_charge_text_badge(self, painter: QPainter, avatar_rect: QRectF) -> None:

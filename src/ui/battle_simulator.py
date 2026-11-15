@@ -3495,7 +3495,8 @@ class BattleSimulatorWindow(QMainWindow):
             orb.set_hp(char.current_hp, char.final_stats().hp)
             orb.set_active(char.unit_id == active_unit_id)
             orb.set_pending(char.unit_id == pending_unit_id)
-            # 充能指示：圆点（不死途追击充能）/ 文字（千冶天赋充能 "6/9"）
+            # 徽章：优先用模块的充能（圆点 = 不死途追击充能 / 文字 = 千冶天赋 "6/9"），
+            # 没有充能的模块可用 orb_badge() 提供"剩余回合"圆点（缇宝结界 / 风堇雨过天晴）
             module = sim.char_modules.get(char.unit_id)
             charge = getattr(module, "charge", None)
             if charge is not None:
@@ -3510,7 +3511,17 @@ class BattleSimulatorWindow(QMainWindow):
                 else:
                     orb.set_charge(charge, charge_max)
             else:
-                orb.set_charge(None)
+                badge = None
+                badge_fn = getattr(module, "orb_badge", None)
+                if callable(badge_fn):
+                    badge = badge_fn()
+                if badge is not None:
+                    current, maximum = badge
+                    orb.set_charge(
+                        current, maximum, color=getattr(module, "BADGE_COLOR", ""),
+                    )
+                else:
+                    orb.set_charge(None)
 
     # ── 角色 buff 查看 ─────────────────────────────────
 

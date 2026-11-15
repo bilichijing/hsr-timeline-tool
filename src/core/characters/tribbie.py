@@ -90,6 +90,7 @@ class TribbieModule(CharacterModule):
     # ── 状态（纯数据，deepcopy 安全）──────────────────────
     unit_id: str = ""              # 所属角色单位 ID（on_battle_start 时记录）
     field_turns: int = 0           # 结界剩余回合（缇宝回合开始 -1，0=已解除）
+    field_limit: int = 2           # 结界总回合数（开结界时按技能 #4 记录，供头像徽章显示）
     vuln_contribution: float = 0.0  # 本模块对敌方 vulnerability 的贡献（增量式）
     # 天赋追击可用次数：{unit_id: bool}；缺省按 True（首次终结技可触发），
     # 缇宝施放终结技时清空（全部重置为可触发）
@@ -122,6 +123,16 @@ class TribbieModule(CharacterModule):
     e1_true_ratio: float = 0.0          # E1：附加伤害目标额外承受攻击总伤害比例的真实伤害
     e6_talent_trigger: bool = False     # E6：缇宝自身终结技后触发天赋追击
     e6_talent_dmg_bonus: float = 0.0    # E6：天赋追击追加到普通增伤乘区的数值
+
+    # ── 头像徽章（交互页能量球）────────────────────────────
+    # 结界剩余回合：紫色圆点（参考不死途追击充能徽章）
+    BADGE_COLOR = "#B57DEE"
+
+    def orb_badge(self) -> tuple[int, int] | None:
+        """头像下方圆点徽章：(剩余回合, 总回合)；结界未开启时返回 None。"""
+        if self.field_turns <= 0:
+            return None
+        return (self.field_turns, max(self.field_turns, self.field_limit))
 
     # ── 事件钩子 ─────────────────────────────────────────
 
@@ -404,6 +415,7 @@ class TribbieModule(CharacterModule):
         self._set_vulnerability(sim, 0.0)
         self._set_vulnerability(sim, module_params(skill, 2, 0.15))
         self.field_turns = int(module_params(skill, 4, 2))
+        self.field_limit = max(1, self.field_turns)
         self._sync_a2_hp(sim, char)
 
     def _close_field(self, sim: BattleSimulator, char: CharacterUnit) -> None:
