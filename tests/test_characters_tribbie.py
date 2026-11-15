@@ -485,16 +485,18 @@ class TestA4:
         return sim, char
 
     def test_ally_attack_regen_after_animation(self):
-        """动画播放期间不回能，整条动画链播完后才 +1.5。"""
+        """动画播放到一半时回能（不是播完）：1.0s 的动画在 0.5s 时到账。"""
         sim, char = self._make_anim_sim(normal=1.0)
         _act(sim, "tribbie", SkillType.NORMAL)   # 缇宝先行动（她的攻击不触发 A4）
         sim.finish_all_animations()
         before = char.energy
         _act(sim, "ally", SkillType.NORMAL)      # 队友普攻（动画 1.0s）
         assert sim.is_anim_playing
-        assert char.energy == pytest.approx(before)        # 动画未播完：不回能
-        sim.tick_animation(1.1)                            # 播完
-        assert not sim.is_anim_playing
+        sim.tick_animation(0.4)
+        assert char.energy == pytest.approx(before)        # 未过半：不回能
+        sim.tick_animation(0.2)                            # 累计 0.6 ≥ 0.5
+        assert char.energy == pytest.approx(before + A4_HIT)
+        sim.finish_all_animations()                        # 播完不重复回能
         assert char.energy == pytest.approx(before + A4_HIT)
 
     def test_ally_attack_regen_immediate_without_animation(self):

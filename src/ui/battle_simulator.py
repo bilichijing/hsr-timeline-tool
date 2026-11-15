@@ -3033,12 +3033,13 @@ class BattleSimulatorWindow(QMainWindow):
         if battle_ended:
             self._interactive_fill_result_tabs()
 
+        # 角色能量图标：动画播放中能量也会变（延迟回能在动画播到一半时到账），
+        # 因此轻量刷新也要更新（只是几个 set_xxx + update，开销很小）
+        self._update_energy_orbs()
+
         if not light:
             # 更新 SP 图标
             self.sp_indicator.set_sp(sim.sp.current)
-
-            # 更新角色能量图标
-            self._update_energy_orbs()
 
             # 刷新敌方目标按钮文字（击破标记）
             self._update_enemy_targets_display()
