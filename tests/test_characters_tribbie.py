@@ -374,21 +374,22 @@ class TestField:
         assert enemy.vulnerability == 0
         assert not any(b.id == "tribbie_a2_hp" for b in char.buff_mgr.buffs)
 
-    def test_orb_badge_tracks_field_turns(self):
-        """头像徽章：结界剩余回合（紫），未开启时返回 None。"""
+    def test_orb_badge_tracks_oracle_turns(self):
+        """头像徽章：战技【神启】剩余回合（紫），到期后隐藏。"""
         char = _make_tribbie()
         sim = _make_sim(char)
         mod = _module(sim)
         assert mod.BADGE_COLOR == "#B57DEE"
-        assert mod.orb_badge() is None          # 未开结界不显示
-        _ultra(sim, "tribbie")
-        assert mod.field_limit == FIELD_TURNS
-        assert mod.orb_badge() == (FIELD_TURNS, FIELD_TURNS)
+        # 秘技进战自带 3 回合神启 → 开局即显示
+        assert mod.orb_badge(sim) == (ORACLE_TURNS, ORACLE_TURNS)
+        for _ in range(ORACLE_TURNS):
+            _act(sim, "tribbie", SkillType.NORMAL)  # 自身回合开始 -1
+        assert mod.orb_badge(sim) is None           # 神启到期隐藏
+        _act(sim, "tribbie", SkillType.SKILL)       # 战技重新给神启
+        assert mod.oracle_limit == ORACLE_TURNS
+        assert mod.orb_badge(sim) == (ORACLE_TURNS, ORACLE_TURNS)
         _act(sim, "tribbie", SkillType.NORMAL)
-        assert mod.orb_badge() == (FIELD_TURNS - 1, FIELD_TURNS)
-        _act(sim, "tribbie", SkillType.NORMAL)
-        assert mod.field_turns == 0
-        assert mod.orb_badge() is None          # 结界解除后隐藏
+        assert mod.orb_badge(sim) == (ORACLE_TURNS - 1, ORACLE_TURNS)
 
     def test_extra_damage_on_ally_attack(self):
         """结界期间我方攻击（按行动）：触发 1 次附加伤害（#3 倍率）。

@@ -3514,7 +3514,7 @@ class BattleSimulatorWindow(QMainWindow):
                 badge = None
                 badge_fn = getattr(module, "orb_badge", None)
                 if callable(badge_fn):
-                    badge = badge_fn()
+                    badge = badge_fn(sim)
                 if badge is not None:
                     current, maximum = badge
                     orb.set_charge(

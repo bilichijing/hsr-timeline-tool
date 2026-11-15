@@ -80,7 +80,7 @@ class HyacineModule(CharacterModule):
     # 大招 buff【雨过天晴】剩余回合：绿色圆点（参考不死途追击充能徽章）
     BADGE_COLOR = "#5FC97E"
 
-    def orb_badge(self) -> tuple[int, int] | None:
+    def orb_badge(self, sim: BattleSimulator) -> tuple[int, int] | None:
         """头像下方圆点徽章：(雨过天晴剩余回合, 总回合)；未生效时返回 None。"""
         if self.sunny_turns <= 0:
             return None

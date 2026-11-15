@@ -73,7 +73,7 @@ python verify_api.py
 
 **约定**：模块状态字段必须是纯数据（str/int/float/list），不持有 sim/char 引用（`snapshot()` 用 deepcopy）；技能参数用 `module_params(skill, N, default)` 读取（`#N → params[N-1]`），数据缺失时 no-op 并在 `log.notes` 标注。
 
-**头像徽章（可选）**：模块可实现 `orb_badge() -> tuple[int, int] | None`（返回 `(剩余, 总数)`，`None` 不显示）+ `BADGE_COLOR`（hex 颜色），交互页能量球会在头像下方画彩色圆点——缇宝【结界】紫 `#B57DEE`、风堇【雨过天晴】绿 `#5FC97E`。已用 `charge` / `CHARGE_STYLE` 的模块（不死途追击充能、千冶天赋 "x/9"）优先，两者不共存于同一位置。
+**头像徽章（可选）**：模块可实现 `orb_badge(sim) -> tuple[int, int] | None`（返回 `(剩余, 总数)`，`None` 不显示）+ `BADGE_COLOR`（hex 颜色），交互页能量球会在头像下方画彩色圆点——缇宝【神启】紫 `#B57DEE`、风堇【雨过天晴】绿 `#5FC97E`。已用 `charge` / `CHARGE_STYLE` 的模块（不死途追击充能、千冶天赋 "x/9"）优先，两者不共存于同一位置。
 
 **钩子（`characters/base.py`；光锥 / 遗器基类为其子集）**：
 

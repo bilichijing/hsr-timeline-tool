@@ -157,17 +157,17 @@ class TestHyacineSkills:
         sim = _make_sim(char)
         module = _module(sim)
         assert module.BADGE_COLOR == "#5FC97E"
-        assert module.orb_badge() is None          # 未放大招不显示
+        assert module.orb_badge(sim) is None       # 未放大招不显示
         char.energy = 140
         sim.execute_ultra(0, target_id="e1")
         assert module.sunny_limit == 3
-        assert module.orb_badge() == (3, 3)
+        assert module.orb_badge(sim) == (3, 3)
         # 回合开始 -1
         sim.step(PlayerAction(unit_id="hyacine", skill_type=SkillType.NORMAL, target_id="e1"))
-        assert module.orb_badge() == (2, 3)
+        assert module.orb_badge(sim) == (2, 3)
         # buff 到期后隐藏
         module.sunny_turns = 0
-        assert module.orb_badge() is None
+        assert module.orb_badge(sim) is None
 
     def test_auto_heal_once_per_detection_and_sunny_extra(self):
         char = _make_hyacine()
