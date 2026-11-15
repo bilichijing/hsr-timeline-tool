@@ -129,6 +129,36 @@ class Skill:
     effects: list[SkillEffect] = field(default_factory=list)
     params: list[float] = field(default_factory=list)  # 该等级完整 param_list（#N → params[N-1]）
     raw: dict[str, Any] = field(default_factory=dict)  # 原始数据
+    # 技能动画播放时长（秒；None = 使用全局按类型配置，见 DEFAULT_ANIM_TIMES）。
+    # 动画只决定"可插入终结技的窗口长度"，不推进行动值（AV）。
+    anim_time: float | None = None
+
+
+# 技能动画时长默认值（秒），按技能类型全局配置（交互模拟界面可调）。
+# 键与 SkillType.name.lower() 一致；未列出的类型（天赋 / 附加伤害）无动画。
+DEFAULT_ANIM_TIMES: dict[str, float] = {
+    "normal": 0.8,        # 普攻
+    "skill": 1.2,         # 战技
+    "ultra": 2.0,         # 终结技
+    "follow_up": 0.6,     # 追加攻击
+    "memo_dnskill": 1.0,  # 忆灵技
+    "technique": 0.5,     # 秘技
+}
+
+# 可在界面上调整的类型（顺序即界面展示顺序）
+ANIM_TIME_KEYS: tuple[str, ...] = (
+    "normal", "skill", "ultra", "follow_up", "memo_dnskill", "technique",
+)
+
+# 类型键 → 中文名（界面 / 日志用）
+ANIM_TIME_LABELS: dict[str, str] = {
+    "normal": "普攻",
+    "skill": "战技",
+    "ultra": "终结技",
+    "follow_up": "追加攻击",
+    "memo_dnskill": "忆灵技",
+    "technique": "秘技",
+}
 
 
 def parse_skill_level_params(param_list: list[list[float]], level: int) -> list[float]:

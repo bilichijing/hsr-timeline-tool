@@ -16,7 +16,7 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from PySide6.QtCore import QEvent, QObject, Qt, QThread, Signal
+from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPalette, QPixmap
 from PySide6.QtWidgets import (
     QAbstractSpinBox,
@@ -24,6 +24,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QDoubleSpinBox,
     QFileDialog,
     QFormLayout,
     QFrame,
@@ -79,7 +80,12 @@ from src.core.simulator import (
     EnemyState,
     PlayerAction,
 )
-from src.core.skill import SkillType
+from src.core.skill import (
+    ANIM_TIME_KEYS,
+    ANIM_TIME_LABELS,
+    DEFAULT_ANIM_TIMES,
+    SkillType,
+)
 from src.core.stats import BaseStats, StatBonus
 from src.ui.theme import DARK_STYLE, Colors, ELEMENT_COLORS, PATH_COLORS
 from src.ui.widgets.character_picker import CharacterPickerDialog, ICONS_DIR, _load_character_icon
@@ -555,12 +561,15 @@ class BattleSimulatorWindow(QMainWindow):
         self._interactive_old_logs: list = []  # 回溯后灰显的旧记录
         self._interactive_active: bool = False
         self._energy_orbs: list[EnergyOrbWidget] = []  # 角色能量图标
+        # 配置加载完成前不写回缓存（避免用默认值覆盖已有配置）
+        self._anim_ready: bool = False
 
         self._init_ui()
         self._load_default_config()
         # 配置缓存：有则自动恢复上次关闭时的全部配置
         self._load_config()
         self._update_action_preview()
+        self._anim_ready = True
 
     # ── UI 初始化 ─────────────────────────────────────
 
@@ -948,6 +957,41 @@ class BattleSimulatorWindow(QMainWindow):
         self.sp_indicator = SPIndicatorWidget()
         energy_layout.addWidget(self.sp_indicator)
         layout.addWidget(energy_group)
+
+        # 技能动画时间（按技能类型全局配置；动画播放期间可插入终结技，超时自动结束回合）
+        anim_group = QGroupBox(
+            "技能动画时间（秒）  ·  动画播放期间可插入终结技，超时自动结束该回合（不推进 AV）"
+        )
+        anim_layout = QHBoxLayout(anim_group)
+        anim_layout.setSpacing(8)
+        self.anim_time_spins: dict[str, QDoubleSpinBox] = {}
+        for key in ANIM_TIME_KEYS:
+            label = QLabel(ANIM_TIME_LABELS.get(key, key))
+            label.setStyleSheet(f"color: {Colors.TEXT_SECONDARY}; font-size: 12px;")
+            spin = QDoubleSpinBox()
+            spin.setRange(0.0, 9.9)
+            spin.setDecimals(2)
+            spin.setSingleStep(0.1)
+            spin.setValue(DEFAULT_ANIM_TIMES.get(key, 0.0))
+            spin.setFixedWidth(72)
+            spin.setToolTip("0 = 不设动画窗口（该技能回合立即结束）")
+            spin.setFocusPolicy(Qt.NoFocus)
+            spin.valueChanged.connect(self._on_anim_time_changed)
+            anim_layout.addWidget(label)
+            anim_layout.addWidget(spin)
+            self.anim_time_spins[key] = spin
+        anim_layout.addStretch()
+        self.anim_hint_label = QLabel("")
+        self.anim_hint_label.setStyleSheet(
+            f"color: {Colors.GOLD}; font-size: 12px; font-weight: 600;"
+        )
+        anim_layout.addWidget(self.anim_hint_label)
+        layout.addWidget(anim_group)
+
+        # 动画倒计时定时器（100ms；窗口打开期间按真实时间递减）
+        self._anim_timer = QTimer(self)
+        self._anim_timer.setInterval(100)
+        self._anim_timer.timeout.connect(self._on_anim_tick)
 
         # 操作按钮区
         ops_group = QGroupBox("操作  ·  键盘: E=战技  Q=普攻  1/2/3/4=终结技插队  空格=推进行动")
@@ -2037,7 +2081,7 @@ class BattleSimulatorWindow(QMainWindow):
             rows.append(entry)
 
         data = {
-            "version": 6,
+            "version": 7,
             "rows": rows,
             "enemy": {
                 "count": self.enemy_count_spin.value(),
@@ -2060,6 +2104,8 @@ class BattleSimulatorWindow(QMainWindow):
                 "memo": self.skill_level_memo_spin.value(),
                 "elation": self.elation_skill_level_spin.value(),
             },
+            # 技能动画时长（秒）：类型键 → 数值，交互模拟页可调
+            "anim_times": self._anim_times_config(),
             "enemy_attacks": [asdict(a) for a in self._collect_enemy_attacks()],
         }
         try:
@@ -2075,11 +2121,12 @@ class BattleSimulatorWindow(QMainWindow):
         """加载缓存配置（存在且可解析时覆盖默认配置）。
 
         队伍列迁移（星魂列在遗器列之后）：
-        - version 6：当前格式（名称 / 光锥 / 遗器 / 星魂 / 12 属性），直接读取；
+        - version 7：当前格式（在 v6 基础上新增 skills.anim_times 技能动画时长）；
+        - version 6：列结构同 v7（名称 / 光锥 / 遗器 / 星魂 / 12 属性），直接读取；
         - version 5：星魂在最后一列，属性列号 +1；
         - version 2~4：15 列（无遗器列、星魂在最后），属性列号 +2；
         - 更早的列表格式（13 列，无光锥与遗器列），属性列号 +3。
-        其余配置（怪物/战斗参数/技能等级）为尽力加载，损坏字段回退默认。
+        其余配置（怪物/战斗参数/技能等级/动画时长）为尽力加载，损坏字段回退默认。
         """
         if not CONFIG_PATH.exists():
             return
@@ -2116,7 +2163,7 @@ class BattleSimulatorWindow(QMainWindow):
 
         # ── 队伍表格 ──────────────────────────────
         version = data.get("version")
-        if version == 6 and isinstance(data.get("rows"), list):
+        if version in (6, 7) and isinstance(data.get("rows"), list):
             rows = data["rows"]
         elif version == 5 and isinstance(data.get("rows"), list):
             rows = data["rows"]
@@ -2202,6 +2249,21 @@ class BattleSimulatorWindow(QMainWindow):
             self.skill_level_talent_spin.setValue(_int(levels.get("talent"), 1))
             self.skill_level_memo_spin.setValue(_int(levels.get("memo"), 1))
             self.elation_skill_level_spin.setValue(_int(levels.get("elation"), 1))
+
+        # ── 技能动画时长（v7 新增；缺失时保持默认值）──────────
+        anim_times = data.get("anim_times")
+        if isinstance(anim_times, dict):
+            spins = getattr(self, "anim_time_spins", {})
+            for key, spin in spins.items():
+                if key not in anim_times:
+                    continue
+                try:
+                    spin.blockSignals(True)
+                    spin.setValue(float(anim_times[key]))
+                except (TypeError, ValueError):
+                    continue
+                finally:
+                    spin.blockSignals(False)
 
         # ── 敌方攻击配置 ──────────────────────────
         attacks = data.get("enemy_attacks")
@@ -2540,12 +2602,16 @@ class BattleSimulatorWindow(QMainWindow):
         self.characters = chars
         self.enemies = enemies
 
+        self._stop_anim_timer()
         self._interactive_sim = BattleSimulator(
             characters=chars,
             enemies=enemies,
             max_av=float(max_av),
             initial_sp=initial_sp,
             enemy_attacks=self._collect_enemy_attacks(for_simulator=True),
+            # 交互模式开启技能动画窗口（一次性 run() 不使用动画）
+            anim_enabled=True,
+            anim_times=self._anim_times_config(),
         )
         self._interactive_sim.setup()
         # 战斗开始（含秘技进战效果）后停在待推进阶段：按空格才轮到第一个行动者
@@ -2564,12 +2630,69 @@ class BattleSimulatorWindow(QMainWindow):
         self.interactive_log_table.setRowCount(0)
         self._update_interactive_display()
 
+    # ── 技能动画时间 / 动画窗口 ──────────────────────
+
+    def _anim_times_config(self) -> dict[str, float]:
+        """读取界面上的技能动画时长（类型键 → 秒）。"""
+        spins = getattr(self, "anim_time_spins", {})
+        return {key: float(spin.value()) for key, spin in spins.items()}
+
+    def _on_anim_time_changed(self, _value: float = 0.0) -> None:
+        """动画时长改动：立即生效（包括正在进行的交互模拟）并写回缓存。"""
+        sim = getattr(self, "_interactive_sim", None)
+        if sim is not None:
+            sim.anim_times = self._anim_times_config()
+            self._update_interactive_display()
+        if getattr(self, "_anim_ready", False):
+            self._save_config()
+
+    def _start_anim_timer(self) -> None:
+        """开始动画倒计时（窗口打开时调用）。"""
+        timer = getattr(self, "_anim_timer", None)
+        if timer is not None and not timer.isActive():
+            timer.start()
+
+    def _stop_anim_timer(self) -> None:
+        timer = getattr(self, "_anim_timer", None)
+        if timer is not None and timer.isActive():
+            timer.stop()
+
+    def _on_anim_tick(self) -> None:
+        """动画倒计时：按真实时间递减，超时自动结束当前回合。"""
+        sim = self._interactive_sim
+        if sim is None or not sim.is_anim_playing:
+            self._stop_anim_timer()
+            return
+        closed = sim.tick_animation(self._anim_timer.interval() / 1000.0)
+        if closed:
+            self._stop_anim_timer()
+            self._interactive_snapshots.append(sim.snapshot())
+            self._interactive_old_logs = []
+            self._update_interactive_display()
+            return
+        # 未结束：只做轻量刷新（避免每 100ms 重建日志表格）
+        self._update_interactive_display(light=True)
+
+    def _finish_anim_early(self) -> None:
+        """手动提前结束动画（空格 / 「结束动画」按钮）。"""
+        sim = self._interactive_sim
+        if sim is None or not sim.is_anim_playing:
+            return
+        sim.finish_animation()
+        self._stop_anim_timer()
+        self._interactive_snapshots.append(sim.snapshot())
+        self._interactive_old_logs = []
+        self._update_interactive_display()
+
     def _interactive_step(self, skill_type: SkillType) -> None:
         """交互模式：当前角色执行普攻/战技。"""
         if not self._interactive_sim or not self._interactive_active:
             return
         sim = self._interactive_sim
         if sim.total_av >= sim.max_av or not sim.action_queue.entries:
+            return
+        # 动画播放中按 Q/E：忽略（此时只能插入终结技或按空格结束动画）
+        if sim.is_anim_playing:
             return
 
         actor = sim.action_queue.next_actor()
@@ -2617,15 +2740,23 @@ class BattleSimulatorWindow(QMainWindow):
         log = sim.step(action)
         if log is None:
             self._interactive_active = False
+        # 快照与日志行一一对应（动画窗口的中间态也在快照里，回溯可还原）
         self._interactive_snapshots.append(sim.snapshot())
         self._interactive_old_logs = []
+        if sim.is_anim_playing:
+            # 技能动画开始播放：启动倒计时，期间可插入终结技
+            self._start_anim_timer()
         self._update_interactive_display()
 
     def _interactive_advance(self) -> None:
-        """交互模式：推进怪物/阿哈自动行动。"""
+        """交互模式：推进怪物/阿哈自动行动；动画播放中则提前结束动画。"""
         if not self._interactive_sim or not self._interactive_active:
             return
         sim = self._interactive_sim
+        if sim.is_anim_playing:
+            # 动画播放中按空格 = 提前结束动画（执行回合结束结算）
+            self._finish_anim_early()
+            return
         if sim.total_av >= sim.max_av or not sim.action_queue.entries:
             return
 
@@ -2697,8 +2828,13 @@ class BattleSimulatorWindow(QMainWindow):
 
         self._update_interactive_display()
 
-    def _update_interactive_display(self) -> None:
-        """更新交互模式的状态栏、日志表格和按钮状态。"""
+    def _update_interactive_display(self, *, light: bool = False) -> None:
+        """更新交互模式的状态栏、日志表格和按钮状态。
+
+        Args:
+            light: 轻量刷新（动画倒计时每 100ms 调用一次）：只更新状态栏 /
+                   按钮 / 动画提示，跳过 SP 图标、能量球、日志表格与行动预览。
+        """
         if not self._interactive_sim:
             return
 
@@ -2735,7 +2871,16 @@ class BattleSimulatorWindow(QMainWindow):
                 total_laugh = sum(c.laugh_point for c in elation_chars)
                 laugh_info = f"  笑点: {total_laugh:.0f}"
 
-            if sim.pending_av_actor != actor.unit_id:
+            if sim.is_anim_playing:
+                win = sim.anim_window
+                status = (
+                    f"技能动画播放中：[{win.actor_name}] {win.skill_name}"
+                    f"  ·  剩余 {win.remaining:.1f}s / {win.duration:.1f}s"
+                    f"（可插入终结技，空格提前结束）\n"
+                    f"总AV: {sim.total_av:.1f}/{sim.max_av:.0f}{laugh_info}"
+                    f"    本窗口已插入终结技: {win.insertions} 次"
+                )
+            elif sim.pending_av_actor != actor.unit_id:
                 # 待推进：战斗开始（秘技进战）/行动完成，时间停在当前位置，按空格轮到下个行动者
                 status = (
                     f"按空格推进到下个行动者，或按Q/E推进到下个行动者并自动尝试释放普攻/战技\n"
@@ -2764,25 +2909,26 @@ class BattleSimulatorWindow(QMainWindow):
         if battle_ended:
             self._interactive_fill_result_tabs()
 
-        # 更新 SP 图标
-        self.sp_indicator.set_sp(sim.sp.current)
+        if not light:
+            # 更新 SP 图标
+            self.sp_indicator.set_sp(sim.sp.current)
 
-        # 更新角色能量图标
-        self._update_energy_orbs()
+            # 更新角色能量图标
+            self._update_energy_orbs()
 
-        # 刷新敌方目标按钮文字（击破标记）
-        self._update_enemy_targets_display()
+            # 刷新敌方目标按钮文字（击破标记）
+            self._update_enemy_targets_display()
 
-        # 更新日志表格
-        logs = sim.logs
-        old_logs = self._interactive_old_logs
-        total_rows = len(logs) + len(old_logs)
-        self.interactive_log_table.setRowCount(total_rows)
+            # 更新日志表格
+            logs = sim.logs
+            old_logs = self._interactive_old_logs
+            total_rows = len(logs) + len(old_logs)
+            self.interactive_log_table.setRowCount(total_rows)
 
-        for i, log in enumerate(logs):
-            self._set_interactive_log_row(i, log, is_old=False)
-        for i, log in enumerate(old_logs):
-            self._set_interactive_log_row(len(logs) + i, log, is_old=True)
+            for i, log in enumerate(logs):
+                self._set_interactive_log_row(i, log, is_old=False)
+            for i, log in enumerate(old_logs):
+                self._set_interactive_log_row(len(logs) + i, log, is_old=True)
 
         # 更新按钮状态
         is_active = self._interactive_active
@@ -2802,7 +2948,11 @@ class BattleSimulatorWindow(QMainWindow):
 
         if is_active and sim.action_queue.entries:
             actor = sim.action_queue.next_actor()
-            if sim.pending_av_actor != actor.unit_id:
+            if sim.is_anim_playing:
+                # 动画播放中：只能插入终结技，或按空格提前结束动画
+                self.btn_advance.setEnabled(True)
+                self.btn_advance.setText("结束动画（空格）")
+            elif sim.pending_av_actor != actor.unit_id:
                 # 待推进（战斗开始 / 行动完成）：按推进键轮到下个行动者
                 self.btn_advance.setEnabled(True)
                 self.btn_advance.setText("推进（空格）")
@@ -2828,7 +2978,21 @@ class BattleSimulatorWindow(QMainWindow):
                 )
 
         # 侧栏：未来 300 AV 行动顺序实时预览
-        self._update_action_preview()
+        if not light:
+            self._update_action_preview()
+
+        # 动画倒计时与提示同步（回溯 / 超时 / 重新开始都走这里）
+        if sim.is_anim_playing:
+            self._start_anim_timer()
+        else:
+            self._stop_anim_timer()
+        if hasattr(self, "anim_hint_label"):
+            if sim.is_anim_playing:
+                self.anim_hint_label.setText(
+                    f"⏵ 动画中 {sim.anim_window.remaining:.1f}s"
+                )
+            else:
+                self.anim_hint_label.setText("")
 
     def _action_entry_kind(self, sim: BattleSimulator, actor) -> tuple[str, str]:
         """判断行动条条目的业务类型与展示颜色。"""
@@ -3819,6 +3983,7 @@ class BattleSimulatorWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         """窗口关闭：保存全部配置缓存 + 终止仍在运行的详情/光锥加载线程。"""
+        self._stop_anim_timer()
         if hasattr(self, "team_table"):
             self._save_config()
         threads = dict(getattr(self, "_detail_threads", {}))

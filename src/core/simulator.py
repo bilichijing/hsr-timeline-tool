@@ -37,7 +37,7 @@ from .damage import (
     calculate_damage,
     ELATION_BASE_LEVEL_80,
 )
-from .skill import Skill, SkillType, get_skill_by_type
+from .skill import DEFAULT_ANIM_TIMES, Skill, SkillType, get_skill_by_type
 from .sp import SkillPoint
 from .stats import BaseStats, FinalStats, StatBonus, StatCalculator
 
@@ -228,6 +228,37 @@ class EnemyAttack:
     energy_recover: float = 0.0        # 本次攻击为角色恢复的能量（普通回能，吃能量恢复效率）
 
 
+@dataclass
+class AnimationWindow:
+    """技能动画播放窗口（交互模拟专用）。
+
+    规则（与用户确认的口径一致）：
+
+    - 角色一次行动的主伤害 + 追击链（on_skill_end / on_post_skill）全部结算完之后，
+      如果该技能配置了动画时长（> 0）且模拟器处于交互模式（``anim_enabled``），
+      就打开这个窗口，并把「回合结束结算」（buff tick_turn_end / on_turn_end /
+      行动队列推进）**延迟**到窗口关闭时执行；
+    - 窗口打开期间可以插入任意数量的终结技（能量够即可），插入的终结技在
+      「回合结束结算」之前结算——即能吃到本回合尚未 tick 完的 buff；
+    - 动画时长只决定窗口长度，**不推进 AV**；窗口由界面按真实时间倒计时，
+      超时自动结束该回合（也可提前手动结束）。
+    """
+
+    unit_id: str                       # 行动者
+    actor_name: str
+    skill_type: str                    # 技能类型键（normal/skill/...）
+    skill_name: str
+    duration: float                    # 窗口总时长（秒）
+    remaining: float                   # 剩余时长（秒）
+    insertions: int = 0                # 本窗口内已插入的终结技次数
+    log_index: int = -1                # 对应主行动日志下标
+
+    @property
+    def elapsed(self) -> float:
+        """已播放时长（秒）。"""
+        return max(0.0, self.duration - self.remaining)
+
+
 # ── 战斗模拟器 ────────────────────────────────────────────
 
 
@@ -310,6 +341,17 @@ class BattleSimulator:
     # 保证这些命中与主伤害同属一次行动（不因 on_attack_hit 内的
     # begin_new_action 而改变）。每次 _resolve_skill 时重算，无需快照。
     frozen_action_token: int = 0
+    # 技能动画时长配置（类型键 → 秒，见 skill.DEFAULT_ANIM_TIMES）。
+    # 单个 Skill.anim_time 不为 None 时优先用技能自带值。
+    anim_times: dict[str, float] = field(
+        default_factory=lambda: dict(DEFAULT_ANIM_TIMES)
+    )
+    # 是否开启技能动画窗口：交互模拟为 True；一次性 run() 保持 False（行为不变）
+    anim_enabled: bool = False
+    # 当前打开的动画窗口（None = 没有窗口）
+    anim_window: AnimationWindow | None = None
+    # 被动画窗口延迟的回合结束结算（窗口关闭时执行）；存 unit_id 便于快照
+    _deferred_turn_unit: str | None = field(default=None, repr=False)
 
     def setup(self) -> None:
         """战斗初始化。"""
@@ -504,64 +546,71 @@ class BattleSimulator:
         action_idx = 0
         actions = actions or []
         actor: ActionEntry | None = None
+        # 一次性模拟没有真实时间：强制关闭动画窗口（交互模式的窗口在此收尾），
+        # 结束后恢复原设置，避免影响调用方后续的交互操作。
+        self.finish_animation()
+        anim_enabled_before = self.anim_enabled
+        self.anim_enabled = False
+        try:
+            while self.total_av < self.max_av and self.current_turn < self.max_turns:
+                # 全部敌人死亡：战斗强制结束
+                if not self.enemies:
+                    break
+                # 取下一个行动者
+                if not self.action_queue.entries:
+                    break
+                actor = self.action_queue.next_actor()
+                # 防死循环：单个单位 AV 异常大
+                if actor.current_av > 10000:
+                    break
 
-        while self.total_av < self.max_av and self.current_turn < self.max_turns:
-            # 全部敌人死亡：战斗强制结束
-            if not self.enemies:
-                break
-            # 取下一个行动者
-            if not self.action_queue.entries:
-                break
-            actor = self.action_queue.next_actor()
-            # 防死循环：单个单位 AV 异常大
-            if actor.current_av > 10000:
-                break
+                self.current_turn += 1
+                # 累计总行动值（本次行动消耗的 AV = 行动者当前 AV，一次性模式自动推进）
+                self.total_av += actor.current_av
 
-            self.current_turn += 1
-            # 累计总行动值（本次行动消耗的 AV = 行动者当前 AV，一次性模式自动推进）
-            self.total_av += actor.current_av
+                # 阿哈时刻
+                if actor.unit_id == "__aha__":
+                    self._trigger_aha_moment()
+                    continue
 
-            # 阿哈时刻
-            if actor.unit_id == "__aha__":
-                self._trigger_aha_moment()
-                continue
+                # 倒计时（如无量忿怒倒计时）：触发所属模块 on_countdown 后移除
+                if actor.unit_id in self.countdown_units:
+                    self._countdown_act(actor)
+                    continue
 
-            # 倒计时（如无量忿怒倒计时）：触发所属模块 on_countdown 后移除
-            if actor.unit_id in self.countdown_units:
-                self._countdown_act(actor)
-                continue
+                # 敌方攻击（配置调度，木桩速度 0 也强制行动）
+                if actor.unit_id in self._enemy_attack_map:
+                    self._enemy_attack_act(actor)
+                    continue
 
-            # 敌方攻击（配置调度，木桩速度 0 也强制行动）
-            if actor.unit_id in self._enemy_attack_map:
-                self._enemy_attack_act(actor)
-                continue
+                # 怪物行动
+                if actor.is_monster:
+                    self._monster_act(actor)
+                    continue
 
-            # 怪物行动
-            if actor.is_monster:
-                self._monster_act(actor)
-                continue
+                # 角色行动
+                char = self._get_character(actor.unit_id)
+                if char is None:
+                    self.action_queue.advance()
+                    continue
 
-            # 角色行动
-            char = self._get_character(actor.unit_id)
-            if char is None:
-                self.action_queue.advance()
-                continue
+                # 决定操作
+                action: PlayerAction | None = None
+                if action_idx < len(actions):
+                    # 找到属于当前角色的下一个操作
+                    for i in range(action_idx, len(actions)):
+                        if actions[i].unit_id == char.unit_id:
+                            action = actions[i]
+                            action_idx = i + 1
+                            break
 
-            # 决定操作
-            action: PlayerAction | None = None
-            if action_idx < len(actions):
-                # 找到属于当前角色的下一个操作
-                for i in range(action_idx, len(actions)):
-                    if actions[i].unit_id == char.unit_id:
-                        action = actions[i]
-                        action_idx = i + 1
-                        break
+                if action is None:
+                    # 默认逻辑：能量满用终结技，SP 够用战技，否则普攻
+                    action = self._default_action(char)
 
-            if action is None:
-                # 默认逻辑：能量满用终结技，SP 够用战技，否则普攻
-                action = self._default_action(char)
-
-            self._character_act(char, action, actor)
+                self._character_act(char, action, actor)
+        finally:
+            self.anim_enabled = anim_enabled_before
 
         # 判断结束原因
         if not self.enemies:
@@ -595,6 +644,9 @@ class BattleSimulator:
 
         Returns: 本次行动的 ActionLog；战斗已结束则返回 None
         """
+        # 动画窗口还开着就继续行动（界面来不及插队）：先结束动画 = 回合结束结算
+        if self.anim_window is not None:
+            self.finish_animation()
         if self.total_av >= self.max_av or self.current_turn >= self.max_turns:
             return None
         if not self.enemies:
@@ -683,7 +735,11 @@ class BattleSimulator:
             target_id=target_id,
         )
 
-        return self._resolve_skill(char, skill, action, entry=None, is_turn=False)
+        log = self._resolve_skill(char, skill, action, entry=None, is_turn=False)
+        # 窗口内插入终结技：累计次数（插入点即窗口打开的位置，结算顺序天然正确）
+        if log is not None and self.anim_window is not None:
+            self.anim_window.insertions += 1
+        return log
 
     def snapshot(self) -> dict:
         """保存当前完整状态快照（用于交互模式回溯）。"""
@@ -704,6 +760,8 @@ class BattleSimulator:
             "pending_av_actor": self.pending_av_actor,
             "countdown_units": dict(self.countdown_units),
             "action_token": self.action_token,
+            "anim_window": copy.deepcopy(self.anim_window),
+            "deferred_turn_unit": self._deferred_turn_unit,
             "rng_state": self._rng.getstate() if hasattr(self, "_rng") else None,
             "crit_rng_state": self._crit_rng.getstate() if hasattr(self, "_crit_rng") else None,
         }
@@ -726,6 +784,8 @@ class BattleSimulator:
         self.pending_av_actor = snap.get("pending_av_actor")
         self.countdown_units = dict(snap.get("countdown_units", {}))
         self.action_token = snap.get("action_token", 0)
+        self.anim_window = copy.deepcopy(snap.get("anim_window"))
+        self._deferred_turn_unit = snap.get("deferred_turn_unit")
         # 恢复随机数发生器状态（旧快照无此字段则用种子重置）
         self._rng = random.Random(self.rng_seed)
         rng_state = snap.get("rng_state")
@@ -813,15 +873,8 @@ class BattleSimulator:
                 skill = s
                 break
         if skill is None:
-            # 回合结束
-            char.buff_mgr.tick_turn_end()
-            char.buff_mgr.end_turn()
-            lc_module = self.lightcone_modules.get(char.unit_id)
-            if lc_module is not None:
-                self._dispatch_lightcone_hook(lc_module, "on_turn_end", self, char)
-            for relic_module in self.relic_modules.get(char.unit_id, []):
-                self._dispatch_relic_hook(relic_module, "on_turn_end", self, char)
-            self.action_queue.advance()
+            # 回合结束（无对应技能）
+            self._end_turn(char)
             return None
 
         # 技能解析钩子：模块可替换技能（如千冶无量忿怒下普攻/终结技强化版）
@@ -830,14 +883,7 @@ class BattleSimulator:
         if resolved is None:
             # 技能无效：仍消耗回合，不结算，返回"无法施放"日志
             # （避免与"战斗结束"混淆——step() 返回 None 会被 UI 当作结束）
-            char.buff_mgr.tick_turn_end()
-            char.buff_mgr.end_turn()
-            lc_module = self.lightcone_modules.get(char.unit_id)
-            if lc_module is not None:
-                self._dispatch_lightcone_hook(lc_module, "on_turn_end", self, char)
-            for relic_module in self.relic_modules.get(char.unit_id, []):
-                self._dispatch_relic_hook(relic_module, "on_turn_end", self, char)
-            self.action_queue.advance()
+            self._end_turn(char)
             log = ActionLog(
                 av=entry.current_av,
                 total_av=self.total_av,
@@ -1041,16 +1087,6 @@ class BattleSimulator:
         # NEXT_ATTACK 类型 buff 失效
         char.buff_mgr.tick_attack()
 
-        if is_turn:
-            # 回合结束
-            char.buff_mgr.tick_turn_end()
-            char.buff_mgr.end_turn()
-            lc_module = self.lightcone_modules.get(char.unit_id)
-            if lc_module is not None:
-                self._dispatch_lightcone_hook(lc_module, "on_turn_end", self, char)
-            for relic_module in self.relic_modules.get(char.unit_id, []):
-                self._dispatch_relic_hook(relic_module, "on_turn_end", self, char)
-
         # 技能结算钩子（模块在此触发终结技强化链等；其创建的追加攻击日志排在本日志之后）
         for module in self.char_modules.values():
             self._dispatch_hook(module, "on_skill_end", self, char, skill, action, target, log)
@@ -1079,7 +1115,10 @@ class BattleSimulator:
             )
 
         if is_turn:
-            self.action_queue.advance()
+            # 主伤害 + 追击链已结算完毕 → 结束回合；
+            # 若该技能配置了动画时长（交互模式），改为开窗口延迟回合结束，
+            # 窗口内可插入终结技（见 AnimationWindow / finish_animation）。
+            self._end_turn_or_open_window(char, skill)
 
         return log
 
@@ -1490,6 +1529,91 @@ class BattleSimulator:
         "视为追加攻击"，是一次新的攻击行动，触发天赋充能计数）。
         """
         self.action_token += 1
+
+    # ── 技能动画窗口（交互模拟）──────────────────────
+
+    @property
+    def is_anim_playing(self) -> bool:
+        """当前是否有技能动画在播放（窗口打开）。"""
+        return self.anim_window is not None
+
+    def anim_time_for(self, skill: Skill) -> float:
+        """技能的动画播放时长（秒）。
+
+        优先级：技能自带 ``Skill.anim_time`` → 按技能类型的全局配置
+        ``anim_times`` → 0（无动画，不设窗口）。
+        """
+        if skill.anim_time is not None:
+            return max(0.0, float(skill.anim_time))
+        key = skill.skill_type.name.lower()
+        return max(0.0, float(self.anim_times.get(key, 0.0)))
+
+    def _end_turn(self, char: CharacterUnit) -> None:
+        """回合结束结算：buff 到期 tick + on_turn_end 钩子 + 行动队列推进。
+
+        注：动画机制调整后，这一步在「主伤害 + 追击链（on_skill_end /
+        on_post_skill）」之后执行；有动画窗口时被延迟到窗口关闭时执行。
+        """
+        char.buff_mgr.tick_turn_end()
+        char.buff_mgr.end_turn()
+        lc_module = self.lightcone_modules.get(char.unit_id)
+        if lc_module is not None:
+            self._dispatch_lightcone_hook(lc_module, "on_turn_end", self, char)
+        for relic_module in self.relic_modules.get(char.unit_id, []):
+            self._dispatch_relic_hook(relic_module, "on_turn_end", self, char)
+        self.action_queue.advance()
+
+    def _end_turn_or_open_window(self, char: CharacterUnit, skill: Skill) -> None:
+        """行动结算完毕：按动画时长决定「立即结束回合」还是「开窗口延迟结束」。
+
+        窗口打开后，回合结束结算被推迟到 ``finish_animation()``。
+        """
+        duration = self.anim_time_for(skill) if self.anim_enabled else 0.0
+        if duration > 0:
+            self.anim_window = AnimationWindow(
+                unit_id=char.unit_id,
+                actor_name=char.name,
+                skill_type=skill.skill_type.name.lower(),
+                skill_name=skill.name,
+                duration=duration,
+                remaining=duration,
+                log_index=len(self.logs) - 1,
+            )
+            self._deferred_turn_unit = char.unit_id
+            return
+        self._end_turn(char)
+
+    def finish_animation(self) -> bool:
+        """关闭动画窗口并执行被延迟的回合结束结算（幂等）。
+
+        Returns: 是否确实关闭了一个窗口 / 结算了一次延迟回合
+        """
+        unit_id = self._deferred_turn_unit
+        had_window = self.anim_window is not None
+        self.anim_window = None
+        self._deferred_turn_unit = None
+        if unit_id:
+            char = self._get_character(unit_id)
+            if char is not None:
+                self._end_turn(char)
+        return had_window or bool(unit_id)
+
+    def tick_animation(self, dt: float) -> bool:
+        """按真实时间推进动画播放（界面 100ms 定时器调用）。
+
+        Args:
+            dt: 本次流逝的秒数
+
+        Returns: 窗口是否因超时而关闭（关闭时已执行回合结束结算）
+        """
+        window = self.anim_window
+        if window is None:
+            return False
+        window.remaining -= max(0.0, float(dt))
+        if window.remaining > 1e-9:
+            return False
+        self.finish_animation()
+        return True
 
     def random_enemy(self) -> EnemyState | None:
         """确定性随机返回一名敌人（固定种子，多敌人随机单体目标用）。

@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 410 个用例：406 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 430 个用例：426 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -42,7 +42,7 @@ python verify_api.py
 
 - **`src/core/`** — 业务核心，**不得导入任何 PySide6 代码**，可独立测试：
   - `av_system.py` — 行动值系统。`AV_PER_ACTION = 10000.0`；`ActionQueue.advance()` **不接受参数**，返回 `(行动者, 消耗 AV)` 并重置行动者 AV；`apply_push(id, rate)` / `apply_pull(id, rate)`；`update_speed(id, new_speed, advance_rate=0, delay_rate=0)` 按官方换速公式调整剩余 AV。`unit_id` 是字符串（`"enemy1"`、`"__aha__"`、`"__countdown_<uid>__"`、`"__enemy_attack_N__"`）。
-  - `simulator.py` — 战斗模拟引擎（约 1774 行）。`setup()` 必须先调；`run(actions)` 一次性跑完（到 `max_av` 默认 300）；`step(action)` 交互步进；`advance_av()` 交互模式手动推进时间（幂等，用 `pending_av_actor` 去重）；`execute_ultra(char_index)` 终结技插队（不推进队列、不消耗回合）；`snapshot()`/`restore()` 快照回溯。setup 顺序：**光锥模块 → 遗器模块 → 角色模块**，最后用最终速度重算初始 AV（保留战前拉条比例）。
+  - `simulator.py` — 战斗模拟引擎（约 1900 行）。`setup()` 必须先调；`run(actions)` 一次性跑完（到 `max_av` 默认 300）；`step(action)` 交互步进；`advance_av()` 交互模式手动推进时间（幂等，用 `pending_av_actor` 去重）；`execute_ultra(char_index)` 终结技插队（不推进队列、不消耗回合）；`snapshot()`/`restore()` 快照回溯。setup 顺序：**光锥模块 → 遗器模块 → 角色模块**，最后用最终速度重算初始 AV（保留战前拉条比例）。**技能动画窗口**：`anim_times`（类型键 → 秒）、`anim_enabled`（交互模式开窗口）、`anim_window`（`AnimationWindow`）、`anim_time_for(skill)`、`tick_animation(dt)`、`finish_animation()`；回合结束结算集中在 `_end_turn(char)`，由 `_end_turn_or_open_window()` 决定立即执行还是延迟到窗口关闭。
   - `damage.py` — 伤害公式 `calculate_damage(DamageContext)`；`DamageType` 六类：`NORMAL`/`BREAK`/`SUPER_BREAK`/`DOT`/`ELATION`/`TRUE`；另有 `build_enemy_resistance()`、`calc_resistance/calc_defense/calc_damage_reduction/calc_crit_zone/calc_crit_expectation/calc_laugh_zone` 等分乘区函数。
   - `stats.py` — `BaseStats` / `StatBonus` / `FinalStats` / `StatCalculator.final()`。注意最终字段名是 `defense`（不是 `def_`），并有 `res_pen`、`elemental_dmg_bonus`、`follow_up_dmg_bonus`、`follow_up_crit_dmg_bonus`、`laugh_point`/`good_joke`/`elation_dmg`/`laugh_bonus`。
   - `buff.py` — `BuffDuration`（`PERMANENT`/`TURNS_SELF_START`/`TURNS_SELF_END`/`NEXT_ATTACK`/`ONCE`）、`StackRule`（`NO_STACK_SAME_NAME`/`NO_STACK_SAME_SOURCE`/`STACK_LIMIT_N`/`STACK_ALWAYS`）、`BuffManager`（`add`/`remove`/`remove_by_name`/`remove_debuffs`/`tick_turn_start`/`tick_turn_end`/`tick_attack`/`total_bonus`/`get_value`）。
@@ -54,7 +54,7 @@ python verify_api.py
   - `characters/`、`lightcones/`、`relics/` — 三类**效果模块**（见下节）。
 
 - **`src/ui/`** — PySide6 界面：
-  - `battle_simulator.py` — 约 3876 行的主窗口（`BattleSimulatorWindow(QMainWindow)`），侧栏 + **7 个 Tab**（配置 / 交互模拟 / 行动日志 / AV 时间轴 / 伤害占比 / 伤害明细 / 汇总）。队伍表 **16 列**（名称 / 光锥 / 遗器 / 星魂 + 12 项属性），双击前三列分别触发三种选择器：名称 → `CharacterPickerDialog`、光锥 → `LightconePickerDialog`、遗器 → `RelicConfigDialog`。真实数据未就绪时回退到 `core.character_factory.make_preset_character()`。队伍配置存 `./cache/team_config.json`（**version 6**，v2~v5 会自动迁移列号）。
+  - `battle_simulator.py` — 约 4000 行的主窗口（`BattleSimulatorWindow(QMainWindow)`），侧栏 + **7 个 Tab**（配置 / 交互模拟 / 行动日志 / AV 时间轴 / 伤害占比 / 伤害明细 / 汇总）。队伍表 **16 列**（名称 / 光锥 / 遗器 / 星魂 + 12 项属性），双击前三列分别触发三种选择器：名称 → `CharacterPickerDialog`、光锥 → `LightconePickerDialog`、遗器 → `RelicConfigDialog`。真实数据未就绪时回退到 `core.character_factory.make_preset_character()`。队伍配置存 `./cache/team_config.json`（**version 7**，v2~v6 会自动迁移列号；v7 新增 `anim_times`）。交互模拟页顶部有「技能动画时间（秒）」6 个数值框（`self.anim_time_spins`），改动立即作用于运行中的模拟并写回缓存。
   - `theme.py` — 深色 QSS（`DARK_STYLE`）与颜色常量（`Colors`、`ELEMENT_COLORS`、`PATH_COLORS`），样式集中于此，不在控件里硬编码。
   - `widgets/` — 复用控件：`character_picker`（真实角色选择器，含图标下载）、`lightcone_picker`（光锥选择器 + 叠影 1~5）、`relic_picker`（遗器套装选择器）、`relic_config`（6 部位遗器配置：套装 / 主词条 / 副词条）、`timeline_gantt`（甘特图）、`damage_pie`、`sp_indicator`、`energy_orb`、`enemy_target`。
   - **面板计算只有一个入口** `BattleSimulatorWindow._apply_row_panel(row)`：角色详情加载完成、选光锥、配遗器、freesr 导入都调它（内部 `compute_panel_breakdown()` → `apply_lightcone_panel_bonus()` → `apply_relic_set_panel_bonus()`），改动面板逻辑不要另写分支。
@@ -100,6 +100,15 @@ python verify_api.py
 - 生命倍率伤害：模块在 `on_skill_cast` 把 `effects[0].base_stat` 改为 `"hp"`（parse 默认 atk）；无伤害技能需清空 `effects` 防误伤。
 - `DamageRecord`：`skill_type` × `damage_type` 双维度，`secondary_skill_type` 标注第二种技能类型（如千冶天赋触发的战技 = `FOLLOW_UP` + `SKILL`）。
 - 技能无效行动（`on_resolve_skill` 返回 None）：回合照常消耗，写"无法施放（技能受限）"日志（与战斗结束区分，UI 不误判）。
+
+## 技能动画窗口与终结技插队
+
+- 每个 `Skill` 有 `anim_time`（秒；`None` = 按类型取全局 `skill.DEFAULT_ANIM_TIMES`：普攻 0.8 / 战技 1.2 / 终结技 2.0 / 追加攻击 0.6 / 忆灵技 1.0 / 秘技 0.5）。
+- **只对主行动技能开窗口**（普攻 / 战技）：`_resolve_skill` 结算完主伤害 + 追击链（`on_skill_end` / `on_post_skill`）之后，若 `anim_enabled` 且时长 > 0，就打开 `AnimationWindow` 并把回合结束结算延迟；否则立即 `_end_turn()`。`run()` 会临时关闭 `anim_enabled`（结束时恢复），所以一次性模拟不受动画影响。
+- **窗口内插队**：`execute_ultra()` 照常立即结算（能量够即可，不限次数），并累加 `anim_window.insertions`。插入点在「追击链之后、回合结束之前」，因此能吃到本回合尚未 tick 完的 buff。
+- **窗口关闭**：`tick_animation(dt)` 递减剩余时间，≤0 时 `finish_animation()`（幂等：执行 buff tick_turn_end / `on_turn_end` / 行动队列推进）；`step()` 开头也会兜底关闭残留窗口。界面用 100ms `QTimer` 驱动，超时自动结束该回合，空格可提前结束。
+- **语义变化（有意）**：`_end_turn()` 现在在追击链之后执行（旧实现是先 tick 回合结束、再跑 `on_skill_end`）。追击链因此能吃到「本回合」buff，改动涉及伤害数字时属预期。
+- 快照包含 `anim_window` 与 `_deferred_turn_unit`，回溯可还原"动画播放中"的中间态。
 
 ## 欢愉（阿哈）机制
 
