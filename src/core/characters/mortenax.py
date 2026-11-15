@@ -758,7 +758,8 @@ class MortenaxModule(CharacterModule):
         self.charge = max(0.0, self.charge - need)
         talent = get_skill_by_type(char.skills, SkillType.TALENT)
         # 恢复能量（#2，无"固定"字样，走能量恢复效率乘区）
-        sim.recover_energy(char, module_params(talent, 2, 15))
+        # 暂存到本次行动动画播到一半时发放
+        sim.defer_energy(char, module_params(talent, 2, 15))
         self._cast_extra_skill(sim, char)
 
     def _cast_extra_skill(self, sim: BattleSimulator, char: CharacterUnit) -> None:
@@ -798,7 +799,8 @@ class MortenaxModule(CharacterModule):
                 sim.action_queue.apply_push(self.countdown_unit_id, delay)
 
         # 战技回能（sp_base=30；"视为追加攻击"仅改伤害类型，回能按战技）
-        sim.recover_energy(char, skill.energy_recover)
+        # 暂存到本次行动动画播到一半时发放
+        sim.defer_energy(char, skill.energy_recover, log=log)
         # 同步日志快照
         log.energy_after = char.energy
         log.sp_after = sim.sp.current

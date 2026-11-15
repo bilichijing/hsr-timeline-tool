@@ -596,10 +596,10 @@ class AshveilModule(CharacterModule):
                 char, current_target, effect,
                 skill_type=SkillType.FOLLOW_UP, log=log,
             )
-        # 追加攻击回能（走能量恢复效率乘区）
+        # 追加攻击回能（走能量恢复效率乘区）：暂存到本次行动动画播到一半时发放
         if energy_recover:
-            sim.recover_energy(char, energy_recover)
-        # 同步日志快照（回能/SP 变化发生在打伤害前后）
+            sim.defer_energy(char, energy_recover, log=log)
+        # 同步日志快照（回能/SP 变化发生在打伤害前后；延迟回能在发放时刷新）
         log.energy_after = char.energy
         log.sp_after = sim.sp.current
         return log

@@ -997,14 +997,13 @@ class BattleSimulator:
         # 行动回复能量（能量恢复效率乘区：回复量 × (1 + energy_regen)）
         # - 正常回合：真实技能用解析出的回复值（如普攻 20），预设为 0 时回 20
         # - 终结技插队：仅回复技能自带回能（如不死途 5）；预设终结技无回能则不回
+        # 实际发放延迟到本次行动动画播到一半（defer_energy），与游戏内一致
         if is_turn:
             recover = skill.energy_recover or 20
         elif skill.skill_type == SkillType.ULTRA:
             recover = skill.energy_recover
         else:
             recover = 0.0
-        if recover:
-            self.recover_energy(char, recover)
 
         # 目标
         target = self._get_enemy(action.target_id) if action.target_id else (
@@ -1039,6 +1038,9 @@ class BattleSimulator:
         # 主日志先入列：模块在 on_attack_hit / on_skill_end 中创建的追加攻击日志
         # 自然排在本行动之后（damages 等字段仍可继续写入，列表是引用）
         self.logs.append(log)
+        # 技能自身回能：进暂存，动画播到一半时到账（发放后刷新本日志的能量快照）
+        if recover:
+            self.defer_energy(char, recover, log=log)
 
         # 计算伤害
         if target:
@@ -1554,12 +1556,12 @@ class BattleSimulator:
         fixed: bool = False,
         log: ActionLog | None = None,
     ) -> None:
-        """暂存能量，等本次行动的动画链播完后发放。
+        """暂存能量，等本次行动的动画链播完一半后发放。
 
-        用于"攻击动画播完才回能"的效果（缇宝 A4【岔路旁的小石子】、光锥
-        【如果时间是一朵花】的追加攻击回能、不死途天赋【宿怨，切齿奉还】）：
-        模块在 `on_attack_hit` / 追击结算里 defer，动画链播完（或本次行动没有
-        动画）时由 `_apply_pending_energy()` 统一 `recover_energy`。
+        技能自身回能（普攻 20 / 战技 30 / 追击 5 / 召唤回能等）与"攻击动画中段
+        才回能"的效果（缇宝 A4、光锥 23038、不死途天赋）都走这里：模块在
+        `on_attack_hit` / 追击结算里 defer，动画链播到一半（或本次行动没有动画）
+        时由 `_apply_pending_energy()` 统一 `recover_energy`。
 
         Args:
             char: 回能对象

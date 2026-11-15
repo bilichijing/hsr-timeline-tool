@@ -262,7 +262,8 @@ class HyacineModule(CharacterModule):
         if not self.summoned_once:
             energy += _p(params, 2, 30.0)
             self.summoned_once = True
-        sim.recover_energy(char, energy)
+        # 召唤回能：暂存到本次行动动画播到一半时发放
+        sim.defer_energy(char, energy)
 
     def _execute_memo_skill(self, sim: BattleSimulator, char: CharacterUnit) -> None:
         if not self.memosprite_alive or not sim.enemies:

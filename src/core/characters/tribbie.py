@@ -627,8 +627,8 @@ class TribbieModule(CharacterModule):
                 char, enemy, effect,
                 skill_type=SkillType.FOLLOW_UP, log=log, stats=e6_stats,
             )
-        # 追加攻击回能（天赋 sp_base=5）
-        sim.recover_energy(char, talent.energy_recover)
+        # 追加攻击回能（天赋 sp_base=5）：暂存到本次行动动画播到一半时发放
+        sim.defer_energy(char, talent.energy_recover, log=log)
         log.energy_after = char.energy
         log.sp_after = sim.sp.current
         # A6：施放天赋追击后，缇宝造成的伤害提高（最多 3 层，3 回合）

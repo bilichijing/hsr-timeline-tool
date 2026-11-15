@@ -516,11 +516,14 @@ class TestA4:
         before = char.energy
         sim.execute_ultra(1)                               # 队友终结技插队
         assert sim.is_anim_playing
-        # 天赋追击（队友终结技触发）立即回能 5；A4 的 1.5 仍在延迟中
-        after_ult = char.energy
-        assert after_ult == pytest.approx(before + 5)
+        # 天赋追击回能 5 + A4 回能 1.5 全部在暂存中（动画播到一半才到账）
+        assert char.energy == pytest.approx(before)
+        pending = sum(
+            amount for uid, amount, _, _ in sim._pending_energy if uid == char.unit_id
+        )
+        assert pending == pytest.approx(5 + A4_HIT)
         sim.finish_animation()                             # 播完终结技动画
-        assert char.energy == pytest.approx(after_ult + A4_HIT)
+        assert char.energy == pytest.approx(before + pending)
 
 
 # ── 天赋（队友终结技触发追击）─────────────────────────────

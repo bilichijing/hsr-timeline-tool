@@ -307,7 +307,7 @@ class TestTalentTrigger:
         assert ash.energy - energy_before == pytest.approx(13.0)
 
     def test_talent_energy_deferred_until_flush(self):
-        """天赋固定回能 8 点进入暂存，等本次行动动画播完才发放。"""
+        """天赋固定回能 8 点与追击自身回能 5 点都进入暂存，等动画播到一半才发放。"""
         sim = _make_battle()
         self._setup_bait(sim)
         ash = sim.characters[0]
@@ -320,8 +320,8 @@ class TestTalentTrigger:
         before = ash.energy
         # 只结算攻击命中（行动还没结束）
         sim.deal_damage(mate, target, effect, skill_type=SkillType.NORMAL, log=None)
-        assert ash.energy == pytest.approx(before + 5)   # 只有追击自身回能
-        assert sim._pending_energy                        # 天赋的 8 点还在暂存
+        assert ash.energy == pytest.approx(before)        # 全部回能仍在暂存
+        assert sim._pending_energy
         sim.flush_pending_energy()                         # 行动结束（无动画）
         assert ash.energy == pytest.approx(before + 13)
 

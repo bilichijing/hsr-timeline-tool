@@ -1,4 +1,4 @@
-# CLAUDE.md
+﻿# CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -114,7 +114,7 @@ python verify_api.py
 - `anim_insertions`：本次行动内插入的终结技次数（新行动动画入队时清零），界面展示用。
 - `tick_animation(dt)` 递减队首剩余时间，归零时 `finish_animation()`（弹出一段；队列空则执行延迟的回合结束）；`finish_all_animations()` 一次播完整条链（`step()` / `run()` 的兜底入口）；`step()` 开头会先播完残留动画。界面用 100ms `QTimer` 驱动，超时逐段推进；空格 = 结束整条动画链。
 - **自动推进（UI 层）**：勾选 `auto_advance_check` 后，`_maybe_auto_advance()` 在「动画链播完 / 技能无动画 / 开始模拟 / 勾选开关」这几个时机把时间推进到下一个角色回合——期间自动单位（怪物 / 阿哈 / 倒计时 / 敌方攻击调度）连续行动，循环上限 30 次防死循环；角色回合停下等 Q/E。开启时空格不再推进（仅在动画播放中跳过动画），「推进」按钮禁用并显示"自动推进中…"。
-- **延迟回能（`defer_energy`）**：缇宝 A4、光锥 23038、不死途天赋这类"攻击动画中段回能"的效果，能量先暂存进 `_pending_energy`；`tick_animation` 累计 `_anim_chain_played`，**播到整条链总时长的一半**时由 `_settle_mid_chain_energy()` 统一发放（并刷新对应日志的 `energy_after`）。没有动画时 `_flush_energy_if_idle()` 立即发放；手动跳过动画或刚好播完时 `finish_animation()` 兜底发放。
+- **延迟回能（`defer_energy`）**：技能自身回能（普攻 20 / 战技 30 / 追击 5 / 忆灵召唤）与缇宝 A4、光锥 23038、不死途天赋这类"攻击动画中段回能"的效果，能量先暂存进 `_pending_energy`；`tick_animation` 累计 `_anim_chain_played`，**播到整条链总时长的一半**时由 `_settle_mid_chain_energy()` 统一发放（并刷新对应日志的 `energy_after`）。没有动画时 `_flush_energy_if_idle()` 立即发放；手动跳过动画或刚好播完时 `finish_animation()` 兜底发放。
 - `run()` 期间临时关闭 `anim_enabled`（`finally` 恢复），一次性模拟不受动画影响。
 - **语义变化（有意）**：`_end_turn()` 现在在追击链之后执行（旧实现是先 tick 回合结束、再跑 `on_skill_end`）。追击链因此能吃到「本回合」buff，改动涉及伤害数字时属预期。
 - 快照包含 `anim_queue` / `anim_insertions` / `_deferred_turn_unit`，回溯可还原"动画播放中"的中间态。
