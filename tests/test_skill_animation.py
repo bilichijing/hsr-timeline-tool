@@ -117,7 +117,8 @@ class TestAnimationWindow:
         assert window.skill_type == "normal"
         assert window.duration == pytest.approx(1.0)
         assert window.remaining == pytest.approx(1.0)
-        assert window.insertions == 0
+        assert window.defers_turn is True
+        assert sim.anim_insertions == 0
         assert log.total_damage > 0
 
     def test_window_closed_when_disabled(self):
@@ -191,9 +192,12 @@ class TestUltInsertion:
         log = sim.execute_ultra(0, target_id="enemy1")
         assert log is not None
         assert len(sim.logs) == main_logs + 1
-        assert sim.anim_window is not None
-        assert sim.anim_window.insertions == 1
-        # 插队不推进队列、不结束窗口
+        assert sim.anim_insertions == 1
+        # 动画链：主行动 + 插入的终结技各一段（FIFO，外层先播）
+        assert len(sim.anim_queue) == 2
+        assert sim.anim_queue[0].defers_turn is True
+        assert sim.anim_queue[1].skill_type == "ultra"
+        # 插队不推进队列、不结束动画链
         assert sim.is_anim_playing
 
     def test_multiple_insertions_allowed(self):
@@ -202,26 +206,74 @@ class TestUltInsertion:
         for _ in range(2):
             sim.characters[0].energy = 400.0
             assert sim.execute_ultra(0, target_id="enemy1") is not None
-        assert sim.anim_window is not None
-        assert sim.anim_window.insertions == 2
+        assert sim.anim_insertions == 2
+        # 主行动 + 两段终结技动画，按插入顺序排队
+        assert [w.skill_type for w in sim.anim_queue] == ["normal", "ultra", "ultra"]
 
     def test_ult_inserted_before_turn_end(self):
-        """插入的终结技排在主行动之后、回合结束（队列推进）之前。"""
+        """插入的终结技伤害排在主行动之后、回合结束（队列推进）之前。"""
         sim = self._ready_sim()
         _act(sim)
         actor_before = sim.action_queue.next_actor().unit_id
         sim.execute_ultra(0, target_id="enemy1")
         # 回合尚未结束：队列仍未推进（当前行动者还是自己）
         assert sim.action_queue.next_actor().unit_id == actor_before == "char1"
-        # 结束动画后才推进
+        # 主行动动画播完：只进入终结技动画段，回合仍未结束
         sim.finish_animation()
+        assert sim.is_anim_playing
+        assert sim.action_queue.next_actor().unit_id == "char1"
+        # 整条动画链播完才推进队列
+        sim.finish_animation()
+        assert not sim.is_anim_playing
         assert sim.action_queue.next_actor().unit_id != "char1"
 
-    def test_ult_outside_window_does_not_count(self):
+    def test_ult_outside_window_plays_own_animation(self):
+        """没有主行动时（如 0 AV）插入终结技：开它自己的动画，不涉及回合结束。"""
         sim = self._ready_sim()
         log = sim.execute_ultra(0, target_id="enemy1")
         assert log is not None
-        assert sim.anim_window is None
+        assert sim.is_anim_playing
+        window = sim.anim_window
+        assert window is not None
+        assert window.skill_type == "ultra"
+        assert window.defers_turn is False
+        assert window.duration == pytest.approx(2.0)
+        # 播完：没有回合可结束，回到待推进，AV 不变
+        av_before = sim.total_av
+        assert sim.tick_animation(2.1) is True
+        assert not sim.is_anim_playing
+        assert sim.total_av == pytest.approx(av_before)
+
+    def test_ult_animation_queues_after_outer(self):
+        """外层动画播完后才播终结技动画（FIFO）。"""
+        sim = self._ready_sim()
+        _act(sim)
+        sim.execute_ultra(0, target_id="enemy1")
+        outer = sim.anim_queue[0]
+        assert outer.skill_type == "normal"
+        # 外层还没播完：终结技动画在排队，队首仍是外层
+        sim.tick_animation(0.5)
+        assert sim.anim_window is outer
+        assert len(sim.anim_queue) == 2
+        # 外层播完 → 队首换成终结技动画
+        sim.tick_animation(0.6)
+        assert sim.is_anim_playing
+        assert sim.anim_window is not None
+        assert sim.anim_window.skill_type == "ultra"
+        assert len(sim.anim_queue) == 1
+
+    def test_insert_during_queued_ult_appends(self):
+        """在排队的终结技动画期间再插入：追加到队尾。"""
+        sim = self._ready_sim(energy=400.0)
+        _act(sim)
+        sim.execute_ultra(0, target_id="enemy1")
+        # 播完外层，进入第一段终结技动画
+        sim.tick_animation(1.1)
+        assert sim.anim_window is not None and sim.anim_window.skill_type == "ultra"
+        sim.characters[0].energy = 400.0
+        assert sim.execute_ultra(0, target_id="enemy1") is not None
+        assert [w.skill_type for w in sim.anim_queue] == ["ultra", "ultra"]
+        assert sim.anim_insertions == 2
 
 
 # ── 与一次性模拟 / 快照的交互 ────────────────────────────

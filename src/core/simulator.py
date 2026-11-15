@@ -230,28 +230,29 @@ class EnemyAttack:
 
 @dataclass
 class AnimationWindow:
-    """技能动画播放窗口（交互模拟专用）。
+    """一段技能动画（交互模拟专用）。
 
     规则（与用户确认的口径一致）：
 
     - 角色一次行动的主伤害 + 追击链（on_skill_end / on_post_skill）全部结算完之后，
       如果该技能配置了动画时长（> 0）且模拟器处于交互模式（``anim_enabled``），
-      就打开这个窗口，并把「回合结束结算」（buff tick_turn_end / on_turn_end /
-      行动队列推进）**延迟**到窗口关闭时执行；
-    - 窗口打开期间可以插入任意数量的终结技（能量够即可），插入的终结技在
-      「回合结束结算」之前结算——即能吃到本回合尚未 tick 完的 buff；
-    - 动画时长只决定窗口长度，**不推进 AV**；窗口由界面按真实时间倒计时，
-      超时自动结束该回合（也可提前手动结束）。
+      就产生一段「行动动画」，并把「回合结束结算」（buff tick_turn_end /
+      on_turn_end / 行动队列推进）**延迟**到整条动画链播完时执行；
+    - 动画播放期间可以插入任意数量的终结技（能量够即可）：终结技的**伤害立即结算**
+      （插入点 = 追击链之后、回合结束之前），但它的**动画排到队尾**，
+      等前面的动画播完再播（FIFO，与插入顺序一致）；
+    - 动画时长只决定播放长度，**不推进 AV**；界面按真实时间倒计时，
+      超时自动播完并进入下一段（都播完后才执行回合结束结算）。
     """
 
-    unit_id: str                       # 行动者
+    unit_id: str                       # 行动者 / 施放者
     actor_name: str
-    skill_type: str                    # 技能类型键（normal/skill/...）
+    skill_type: str                    # 技能类型键（normal/skill/ultra/...）
     skill_name: str
-    duration: float                    # 窗口总时长（秒）
+    duration: float                    # 本段动画总时长（秒）
     remaining: float                   # 剩余时长（秒）
-    insertions: int = 0                # 本窗口内已插入的终结技次数
-    log_index: int = -1                # 对应主行动日志下标
+    defers_turn: bool = False          # 是否为「主行动」动画（播完才执行回合结束结算）
+    log_index: int = -1                # 对应日志下标
 
     @property
     def elapsed(self) -> float:
@@ -348,10 +349,18 @@ class BattleSimulator:
     )
     # 是否开启技能动画窗口：交互模拟为 True；一次性 run() 保持 False（行为不变）
     anim_enabled: bool = False
-    # 当前打开的动画窗口（None = 没有窗口）
-    anim_window: AnimationWindow | None = None
-    # 被动画窗口延迟的回合结束结算（窗口关闭时执行）；存 unit_id 便于快照
+    # 动画链（FIFO）：队首正在播放，队尾是后插入的动画（如插队终结技）。
+    # 主行动动画 defers_turn=True，整条链播完才执行回合结束结算。
+    anim_queue: list[AnimationWindow] = field(default_factory=list)
+    # 最近一次行动内插入的终结技次数（新行动动画入队时清零，供界面展示）
+    anim_insertions: int = 0
+    # 被动画链延迟的回合结束结算（全部播完后执行）；存 unit_id 便于快照
     _deferred_turn_unit: str | None = field(default=None, repr=False)
+
+    @property
+    def anim_window(self) -> AnimationWindow | None:
+        """当前正在播放的动画（队首）；无动画时为 None。"""
+        return self.anim_queue[0] if self.anim_queue else None
 
     def setup(self) -> None:
         """战斗初始化。"""
@@ -546,9 +555,9 @@ class BattleSimulator:
         action_idx = 0
         actions = actions or []
         actor: ActionEntry | None = None
-        # 一次性模拟没有真实时间：强制关闭动画窗口（交互模式的窗口在此收尾），
+        # 一次性模拟没有真实时间：强制播完动画链（交互模式的动画在此收尾），
         # 结束后恢复原设置，避免影响调用方后续的交互操作。
-        self.finish_animation()
+        self.finish_all_animations()
         anim_enabled_before = self.anim_enabled
         self.anim_enabled = False
         try:
@@ -644,9 +653,9 @@ class BattleSimulator:
 
         Returns: 本次行动的 ActionLog；战斗已结束则返回 None
         """
-        # 动画窗口还开着就继续行动（界面来不及插队）：先结束动画 = 回合结束结算
-        if self.anim_window is not None:
-            self.finish_animation()
+        # 动画链还开着就继续行动（界面来不及插队）：先把动画链播完 = 回合结束结算
+        if self.anim_queue:
+            self.finish_all_animations()
         if self.total_av >= self.max_av or self.current_turn >= self.max_turns:
             return None
         if not self.enemies:
@@ -736,9 +745,9 @@ class BattleSimulator:
         )
 
         log = self._resolve_skill(char, skill, action, entry=None, is_turn=False)
-        # 窗口内插入终结技：累计次数（插入点即窗口打开的位置，结算顺序天然正确）
-        if log is not None and self.anim_window is not None:
-            self.anim_window.insertions += 1
+        # 插入的终结技：伤害已立即结算，动画排到动画链队尾（外层播完再播它）
+        if log is not None:
+            self._enqueue_ult_animation(char, skill)
         return log
 
     def snapshot(self) -> dict:
@@ -760,7 +769,8 @@ class BattleSimulator:
             "pending_av_actor": self.pending_av_actor,
             "countdown_units": dict(self.countdown_units),
             "action_token": self.action_token,
-            "anim_window": copy.deepcopy(self.anim_window),
+            "anim_queue": copy.deepcopy(self.anim_queue),
+            "anim_insertions": self.anim_insertions,
             "deferred_turn_unit": self._deferred_turn_unit,
             "rng_state": self._rng.getstate() if hasattr(self, "_rng") else None,
             "crit_rng_state": self._crit_rng.getstate() if hasattr(self, "_crit_rng") else None,
@@ -784,7 +794,8 @@ class BattleSimulator:
         self.pending_av_actor = snap.get("pending_av_actor")
         self.countdown_units = dict(snap.get("countdown_units", {}))
         self.action_token = snap.get("action_token", 0)
-        self.anim_window = copy.deepcopy(snap.get("anim_window"))
+        self.anim_queue = copy.deepcopy(snap.get("anim_queue") or [])
+        self.anim_insertions = int(snap.get("anim_insertions", 0) or 0)
         self._deferred_turn_unit = snap.get("deferred_turn_unit")
         # 恢复随机数发生器状态（旧快照无此字段则用种子重置）
         self._rng = random.Random(self.rng_seed)
@@ -1534,14 +1545,14 @@ class BattleSimulator:
 
     @property
     def is_anim_playing(self) -> bool:
-        """当前是否有技能动画在播放（窗口打开）。"""
-        return self.anim_window is not None
+        """当前是否有技能动画在播放（动画链非空）。"""
+        return bool(self.anim_queue)
 
     def anim_time_for(self, skill: Skill) -> float:
         """技能的动画播放时长（秒）。
 
         优先级：技能自带 ``Skill.anim_time`` → 按技能类型的全局配置
-        ``anim_times`` → 0（无动画，不设窗口）。
+        ``anim_times`` → 0（无动画，不入队）。
         """
         if skill.anim_time is not None:
             return max(0.0, float(skill.anim_time))
@@ -1552,7 +1563,7 @@ class BattleSimulator:
         """回合结束结算：buff 到期 tick + on_turn_end 钩子 + 行动队列推进。
 
         注：动画机制调整后，这一步在「主伤害 + 追击链（on_skill_end /
-        on_post_skill）」之后执行；有动画窗口时被延迟到窗口关闭时执行。
+        on_post_skill）」之后执行；有动画链时被延迟到整条链播完。
         """
         char.buff_mgr.tick_turn_end()
         char.buff_mgr.end_turn()
@@ -1564,47 +1575,83 @@ class BattleSimulator:
         self.action_queue.advance()
 
     def _end_turn_or_open_window(self, char: CharacterUnit, skill: Skill) -> None:
-        """行动结算完毕：按动画时长决定「立即结束回合」还是「开窗口延迟结束」。
+        """行动结算完毕：按动画时长决定「立即结束回合」还是「入队延迟结束」。
 
-        窗口打开后，回合结束结算被推迟到 ``finish_animation()``。
+        主行动动画 ``defers_turn=True``：整条动画链播完后才执行回合结束结算。
         """
         duration = self.anim_time_for(skill) if self.anim_enabled else 0.0
         if duration > 0:
-            self.anim_window = AnimationWindow(
+            self.anim_insertions = 0
+            self.anim_queue.append(AnimationWindow(
                 unit_id=char.unit_id,
                 actor_name=char.name,
                 skill_type=skill.skill_type.name.lower(),
                 skill_name=skill.name,
                 duration=duration,
                 remaining=duration,
+                defers_turn=True,
                 log_index=len(self.logs) - 1,
-            )
+            ))
             self._deferred_turn_unit = char.unit_id
             return
         self._end_turn(char)
 
-    def finish_animation(self) -> bool:
-        """关闭动画窗口并执行被延迟的回合结束结算（幂等）。
+    def _enqueue_ult_animation(self, char: CharacterUnit, skill: Skill) -> None:
+        """插入的终结技：伤害已立即结算，把它的动画排到动画链队尾。
 
-        Returns: 是否确实关闭了一个窗口 / 结算了一次延迟回合
+        FIFO 保证「插入顺序 = 播放顺序」：外层普攻/战技动画播完后才播终结技动画。
         """
+        if not self.anim_enabled:
+            return
+        duration = self.anim_time_for(skill)
+        if duration <= 0:
+            return
+        self.anim_insertions += 1
+        self.anim_queue.append(AnimationWindow(
+            unit_id=char.unit_id,
+            actor_name=char.name,
+            skill_type=skill.skill_type.name.lower(),
+            skill_name=skill.name,
+            duration=duration,
+            remaining=duration,
+            defers_turn=False,
+            log_index=len(self.logs) - 1,
+        ))
+
+    def finish_animation(self) -> bool:
+        """结束队首那一段动画（播完或手动跳过）。
+
+        动画链清空时才执行被延迟的回合结束结算。
+
+        Returns: 是否确实结束了一段动画 / 结算了一次延迟回合（幂等）
+        """
+        if not self.anim_queue:
+            return False
+        self.anim_queue.pop(0)
+        if self.anim_queue:
+            return True
         unit_id = self._deferred_turn_unit
-        had_window = self.anim_window is not None
-        self.anim_window = None
         self._deferred_turn_unit = None
         if unit_id:
             char = self._get_character(unit_id)
             if char is not None:
                 self._end_turn(char)
-        return had_window or bool(unit_id)
+        return True
+
+    def finish_all_animations(self) -> bool:
+        """把整条动画链一次性播完（``step()`` / ``run()`` 的兜底入口）。"""
+        closed = False
+        while self.anim_queue:
+            closed = self.finish_animation() or closed
+        return closed
 
     def tick_animation(self, dt: float) -> bool:
-        """按真实时间推进动画播放（界面 100ms 定时器调用）。
+        """按真实时间推进队首动画（界面 100ms 定时器调用）。
 
         Args:
             dt: 本次流逝的秒数
 
-        Returns: 窗口是否因超时而关闭（关闭时已执行回合结束结算）
+        Returns: 是否有动画段结束（结束时已进入下一段或执行回合结束结算）
         """
         window = self.anim_window
         if window is None:

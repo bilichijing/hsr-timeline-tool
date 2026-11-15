@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 430 个用例：426 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 432 个用例：428 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -101,14 +101,18 @@ python verify_api.py
 - `DamageRecord`：`skill_type` × `damage_type` 双维度，`secondary_skill_type` 标注第二种技能类型（如千冶天赋触发的战技 = `FOLLOW_UP` + `SKILL`）。
 - 技能无效行动（`on_resolve_skill` 返回 None）：回合照常消耗，写"无法施放（技能受限）"日志（与战斗结束区分，UI 不误判）。
 
-## 技能动画窗口与终结技插队
+## 技能动画链与终结技插队
 
 - 每个 `Skill` 有 `anim_time`（秒；`None` = 按类型取全局 `skill.DEFAULT_ANIM_TIMES`：普攻 0.8 / 战技 1.2 / 终结技 2.0 / 追加攻击 0.6 / 忆灵技 1.0 / 秘技 0.5）。
-- **只对主行动技能开窗口**（普攻 / 战技）：`_resolve_skill` 结算完主伤害 + 追击链（`on_skill_end` / `on_post_skill`）之后，若 `anim_enabled` 且时长 > 0，就打开 `AnimationWindow` 并把回合结束结算延迟；否则立即 `_end_turn()`。`run()` 会临时关闭 `anim_enabled`（结束时恢复），所以一次性模拟不受动画影响。
-- **窗口内插队**：`execute_ultra()` 照常立即结算（能量够即可，不限次数），并累加 `anim_window.insertions`。插入点在「追击链之后、回合结束之前」，因此能吃到本回合尚未 tick 完的 buff。
-- **窗口关闭**：`tick_animation(dt)` 递减剩余时间，≤0 时 `finish_animation()`（幂等：执行 buff tick_turn_end / `on_turn_end` / 行动队列推进）；`step()` 开头也会兜底关闭残留窗口。界面用 100ms `QTimer` 驱动，超时自动结束该回合，空格可提前结束。
+- **动画是一条 FIFO 队列** `sim.anim_queue: list[AnimationWindow]`（`anim_window` 属性 = 队首），只播队首，播完进入下一段：
+  - 主行动（普攻 / 战技）结算完主伤害 + 追击链后入队，`defers_turn=True`；**整条链播完**才执行回合结束结算（`_end_turn()`：buff tick_turn_end / on_turn_end / 行动队列推进）。
+  - 插入的终结技：**伤害立即结算**（插入点 = 追击链之后、回合结束之前），其**动画追加到队尾**（`_enqueue_ult_animation()`）——外层普攻/战技动画播完后才播终结技动画，与插入顺序一致。
+  - 任何时刻只要 `anim_enabled` 且时长 > 0 就入队：**0 AV（战斗开始前）插终结技也会播它自己的动画**，播完不结束任何回合（没有延迟的回合结束），AV 不变。
+- `anim_insertions`：本次行动内插入的终结技次数（新行动动画入队时清零），界面展示用。
+- `tick_animation(dt)` 递减队首剩余时间，归零时 `finish_animation()`（弹出一段；队列空则执行延迟的回合结束）；`finish_all_animations()` 一次播完整条链（`step()` / `run()` 的兜底入口）；`step()` 开头会先播完残留动画。界面用 100ms `QTimer` 驱动，超时逐段推进；空格 = 结束整条动画链。
+- `run()` 期间临时关闭 `anim_enabled`（`finally` 恢复），一次性模拟不受动画影响。
 - **语义变化（有意）**：`_end_turn()` 现在在追击链之后执行（旧实现是先 tick 回合结束、再跑 `on_skill_end`）。追击链因此能吃到「本回合」buff，改动涉及伤害数字时属预期。
-- 快照包含 `anim_window` 与 `_deferred_turn_unit`，回溯可还原"动画播放中"的中间态。
+- 快照包含 `anim_queue` / `anim_insertions` / `_deferred_turn_unit`，回溯可还原"动画播放中"的中间态。
 
 ## 欢愉（阿哈）机制
 

@@ -2658,27 +2658,28 @@ class BattleSimulatorWindow(QMainWindow):
             timer.stop()
 
     def _on_anim_tick(self) -> None:
-        """动画倒计时：按真实时间递减，超时自动结束当前回合。"""
+        """动画倒计时：按真实时间递减，一段播完后进入下一段（都播完则回合结束）。"""
         sim = self._interactive_sim
         if sim is None or not sim.is_anim_playing:
             self._stop_anim_timer()
             return
         closed = sim.tick_animation(self._anim_timer.interval() / 1000.0)
-        if closed:
+        if closed and not sim.is_anim_playing:
+            # 整条动画链播完：回合结束结算已执行，补快照
             self._stop_anim_timer()
             self._interactive_snapshots.append(sim.snapshot())
             self._interactive_old_logs = []
             self._update_interactive_display()
             return
-        # 未结束：只做轻量刷新（避免每 100ms 重建日志表格）
+        # 仍在播（或刚进入下一段）：轻量刷新，避免每 100ms 重建日志表格
         self._update_interactive_display(light=True)
 
     def _finish_anim_early(self) -> None:
-        """手动提前结束动画（空格 / 「结束动画」按钮）。"""
+        """手动提前结束动画（空格 / 「结束动画」按钮）：整条动画链一次性播完。"""
         sim = self._interactive_sim
         if sim is None or not sim.is_anim_playing:
             return
-        sim.finish_animation()
+        sim.finish_all_animations()
         self._stop_anim_timer()
         self._interactive_snapshots.append(sim.snapshot())
         self._interactive_old_logs = []
@@ -2873,12 +2874,14 @@ class BattleSimulatorWindow(QMainWindow):
 
             if sim.is_anim_playing:
                 win = sim.anim_window
+                queued = len(sim.anim_queue) - 1
+                queue_info = f"，后面还排着 {queued} 段动画" if queued > 0 else ""
                 status = (
                     f"技能动画播放中：[{win.actor_name}] {win.skill_name}"
                     f"  ·  剩余 {win.remaining:.1f}s / {win.duration:.1f}s"
-                    f"（可插入终结技，空格提前结束）\n"
+                    f"（可插入终结技，空格结束整条动画{queue_info}）\n"
                     f"总AV: {sim.total_av:.1f}/{sim.max_av:.0f}{laugh_info}"
-                    f"    本窗口已插入终结技: {win.insertions} 次"
+                    f"    本行动已插入终结技: {sim.anim_insertions} 次"
                 )
             elif sim.pending_av_actor != actor.unit_id:
                 # 待推进：战斗开始（秘技进战）/行动完成，时间停在当前位置，按空格轮到下个行动者
@@ -2988,8 +2991,10 @@ class BattleSimulatorWindow(QMainWindow):
             self._stop_anim_timer()
         if hasattr(self, "anim_hint_label"):
             if sim.is_anim_playing:
+                queued = len(sim.anim_queue) - 1
+                suffix = f"（+{queued}）" if queued > 0 else ""
                 self.anim_hint_label.setText(
-                    f"⏵ 动画中 {sim.anim_window.remaining:.1f}s"
+                    f"⏵ 动画中 {sim.anim_window.remaining:.1f}s{suffix}"
                 )
             else:
                 self.anim_hint_label.setText("")
