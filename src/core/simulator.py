@@ -364,13 +364,11 @@ class BattleSimulator:
     # 本次技能结算中产生的追加段动画（追击攻击 / 忆灵技 / 秘技）：
     # 先暂存，等该技能自己的动画段入队后按产生顺序追加到队尾。
     _pending_anims: list[AnimationWindow] = field(default_factory=list, repr=False)
-    # 暂存能量（等本次行动的动画链播完一半后发放）：[(unit_id, 数量, 是否固定值, 日志下标)]
-    # 用于"攻击动画中段才回能"的效果（如缇宝 A4、光锥 23038、不死途天赋）
+    # 暂存能量（等本次行动的动画开始时发放）：[(unit_id, 数量, 是否固定值, 日志下标)]
+    # 用于"动画开始才回能"的效果（技能自身回能、A4、光锥 23038、不死途天赋等）
     _pending_energy: list[tuple[str, float, bool, int | None]] = field(
         default_factory=list, repr=False
     )
-    # 当前动画链已播放的秒数（用于"播到一半"结算；链结束或新链开始时归零）
-    _anim_chain_played: float = field(default=0.0, repr=False)
     # 最近一次行动内插入的终结技次数（新行动动画入队时清零，供界面展示）
     anim_insertions: int = 0
     # 被动画链延迟的回合结束结算（全部播完后执行）；存 unit_id 便于快照
@@ -800,7 +798,6 @@ class BattleSimulator:
             "deferred_turn_unit": self._deferred_turn_unit,
             "turn_started_unit": self._turn_started_unit,
             "pending_energy": list(self._pending_energy),
-            "anim_chain_played": self._anim_chain_played,
             "rng_state": self._rng.getstate() if hasattr(self, "_rng") else None,
             "crit_rng_state": self._crit_rng.getstate() if hasattr(self, "_crit_rng") else None,
         }
@@ -829,7 +826,6 @@ class BattleSimulator:
         self._deferred_turn_unit = snap.get("deferred_turn_unit")
         self._turn_started_unit = snap.get("turn_started_unit")
         self._pending_energy = list(snap.get("pending_energy") or [])
-        self._anim_chain_played = float(snap.get("anim_chain_played", 0.0) or 0.0)
         # 恢复随机数发生器状态（旧快照无此字段则用种子重置）
         self._rng = random.Random(self.rng_seed)
         rng_state = snap.get("rng_state")
@@ -1556,12 +1552,13 @@ class BattleSimulator:
         fixed: bool = False,
         log: ActionLog | None = None,
     ) -> None:
-        """暂存能量，等本次行动的动画链播完一半后发放。
+        """暂存能量，等本次行动的动画开始时发放。
 
-        技能自身回能（普攻 20 / 战技 30 / 追击 5 / 召唤回能等）与"攻击动画中段
-        才回能"的效果（缇宝 A4、光锥 23038、不死途天赋）都走这里：模块在
-        `on_attack_hit` / 追击结算里 defer，动画链播到一半（或本次行动没有动画）
-        时由 `_apply_pending_energy()` 统一 `recover_energy`。
+        技能自身回能（普攻 20 / 战技 30 / 追击 5 / 召唤回能等）与"攻击动画中
+        回能"的效果（缇宝 A4、光锥 23038、不死途天赋）都走这里：模块在
+        `on_attack_hit` / 追击结算里 defer，本次行动的动画链就绪（开始播放）
+        时由 `_apply_pending_energy()` 统一 `recover_energy`；没有动画时在
+        行动结算末尾立即发放。
 
         Args:
             char: 回能对象
@@ -1600,23 +1597,13 @@ class BattleSimulator:
     def flush_pending_energy(self) -> None:
         """立即发放暂存的延迟回能。
 
-        交互模式下由模拟器在「动画链播完 / 本次行动没有动画」时自动调用；
+        交互模式下由模拟器在「动画开始时 / 本次行动没有动画」自动调用；
         直接调用 `deal_damage` 或模块钩子的场景（如单元测试）可手动调用。
         """
         self._apply_pending_energy()
 
-    def _settle_mid_chain_energy(self) -> None:
-        """动画链播放过半时发放暂存能量（回能出现在动画中段，而不是结尾）。"""
-        if not self._pending_energy or not self.anim_queue:
-            return
-        total = sum(w.duration for w in self.anim_queue)
-        if total <= 0:
-            return
-        if self._anim_chain_played >= total / 2.0:
-            self._apply_pending_energy()
-
     def _flush_energy_if_idle(self) -> None:
-        """没有动画待播时立即发放暂存能量。"""
+        """没有动画待播时立即发放暂存能量（有动画时由动画开始那一刻发放）。"""
         if not self.is_anim_playing:
             self._apply_pending_energy()
 
@@ -1702,7 +1689,7 @@ class BattleSimulator:
         """
         char.buff_mgr.tick_turn_end()
         char.buff_mgr.end_turn()
-        self._apply_pending_energy()  # 动画链已播完：发放"播完才回能"的暂存能量
+        self._apply_pending_energy()  # 兜底：动画开始时就已发放，这里清掉残留
         self._turn_started_unit = None  # 下一个回合重新执行「回合开始」结算
         # 时间停在本次行动位置：要按推进才轮到下个行动者（即使队列里还是同一个人）
         self.pending_av_actor = None
@@ -1723,7 +1710,6 @@ class BattleSimulator:
         if duration > 0 or self._pending_anims:
             self.anim_insertions = 0
             if duration > 0:
-                self._begin_chain_if_empty()
                 self.anim_queue.append(AnimationWindow(
                     unit_id=char.unit_id,
                     actor_name=char.name,
@@ -1735,6 +1721,8 @@ class BattleSimulator:
                     log_index=len(self.logs) - 1,
                 ))
             self._flush_pending_anims()
+            # 动画链就绪（即将开始播放）：本次行动的回能在这一刻到账
+            self._apply_pending_energy()
             self._deferred_turn_unit = char.unit_id
             return
         self._end_turn(char)
@@ -1765,16 +1753,10 @@ class BattleSimulator:
             log_index=log_index,
         ))
 
-    def _begin_chain_if_empty(self) -> None:
-        """新动画链开始时重置已播放进度（用于"播到一半"的结算）。"""
-        if not self.anim_queue:
-            self._anim_chain_played = 0.0
-
     def _flush_pending_anims(self) -> None:
         """把暂存的追击 / 忆灵 / 秘技动画按产生顺序追加到动画链队尾。"""
         if not self._pending_anims:
             return
-        self._begin_chain_if_empty()
         self.anim_queue.extend(self._pending_anims)
         self._pending_anims = []
 
@@ -1788,7 +1770,6 @@ class BattleSimulator:
         duration = self.anim_time_for(skill)
         if duration > 0:
             self.anim_insertions += 1
-            self._begin_chain_if_empty()
             self.anim_queue.append(AnimationWindow(
                 unit_id=char.unit_id,
                 actor_name=char.name,
@@ -1801,6 +1782,8 @@ class BattleSimulator:
             ))
         # 终结技自身触发的追击链动画排在它后面
         self._flush_pending_anims()
+        # 终结技动画就绪：本次插队的回能在这一刻到账
+        self._apply_pending_energy()
 
     def finish_animation(self) -> bool:
         """结束队首那一段动画（播完或手动跳过）。
@@ -1815,7 +1798,6 @@ class BattleSimulator:
         if self.anim_queue:
             return True
         # 整条动画链播完：兜底发放尚未结算的暂存能量，再执行延迟的回合结束
-        self._anim_chain_played = 0.0
         self._apply_pending_energy()
         unit_id = self._deferred_turn_unit
         self._deferred_turn_unit = None
@@ -1843,11 +1825,7 @@ class BattleSimulator:
         window = self.anim_window
         if window is None:
             return False
-        step_dt = max(0.0, float(dt))
-        window.remaining -= step_dt
-        self._anim_chain_played += step_dt
-        # 动画播到整条链的一半时发放暂存的延迟回能（回能出现在动画中段）
-        self._settle_mid_chain_energy()
+        window.remaining -= max(0.0, float(dt))
         if window.remaining > 1e-9:
             return False
         self.finish_animation()

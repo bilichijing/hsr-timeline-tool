@@ -356,28 +356,27 @@ class TestExtraAnimations:
         ]
 
 
-class TestDeferredEnergyMidChain:
-    """延迟回能（defer_energy）在动画链播到一半时发放。"""
+class TestDeferredEnergyAtChainStart:
+    """延迟回能（defer_energy）在动画开始时（链就绪那一刻）发放。"""
 
-    def test_energy_released_at_half_of_chain(self):
+    def test_energy_granted_when_animation_starts(self):
         sim = _sim(anim_times={"normal": 1.0})
         char = sim.characters[0]
         before = char.energy
-        _act(sim)                               # 普攻：技能自身回能也进暂存
+        _act(sim)                               # 普攻：动画开始 → 技能回能立即到账
         assert sim.is_anim_playing
-        sim.defer_energy(char, 10.0)            # 额外再暂存 10
-        pending = sum(amount for _, amount, _, _ in sim._pending_energy)
-        assert pending > 10.0                   # 含技能自身回能（20）
-        sim.tick_animation(0.4)                 # 未过半
-        assert char.energy == pytest.approx(before)
-        sim.tick_animation(0.2)                 # 累计 0.6 ≥ 1.0/2
-        assert char.energy == pytest.approx(before + pending)
-        sim.tick_animation(0.5)                 # 播完不会重复回能
+        assert char.energy == pytest.approx(before + 20)   # 技能自身回能 20
+        assert not sim._pending_energy
+        # 播放过程中不再变化
+        sim.tick_animation(0.4)
+        sim.tick_animation(0.2)
+        assert char.energy == pytest.approx(before + 20)
+        sim.tick_animation(0.5)
         assert not sim.is_anim_playing
-        assert char.energy == pytest.approx(before + pending)
+        assert char.energy == pytest.approx(before + 20)
 
-    def test_half_point_counts_whole_chain(self):
-        """多段动画：按整条链总时长的一半触发（1.0 + 1.0 → 1.0s 时回能）。"""
+    def test_extra_defer_during_chain_lands_at_chain_end(self):
+        """动画已在播时再 defer（模块中途加的能量）：链尾兜底发放。"""
         sim = _sim(anim_times={"normal": 1.0, "follow_up": 1.0})
         stub = _FollowUpStub()
         sim.char_modules[sim.characters[0].unit_id] = stub
@@ -385,23 +384,26 @@ class TestDeferredEnergyMidChain:
         before = char.energy
         _act(sim)
         assert [w.skill_type for w in sim.anim_queue] == ["normal", "follow_up"]
-        sim.defer_energy(char, 7.0)
-        pending = sum(amount for _, amount, _, _ in sim._pending_energy)
-        sim.tick_animation(0.9)                 # 链总长 2.0，半程 1.0
-        assert char.energy == pytest.approx(before)
-        sim.tick_animation(0.2)                 # 累计 1.1 ≥ 1.0
-        assert char.energy == pytest.approx(before + pending)
+        after_act = char.energy
+        assert after_act == pytest.approx(before + 20)
+        sim.defer_energy(char, 7.0)             # 链已开始：等链尾
+        sim.tick_animation(0.9)                 # normal 还剩 0.1
+        assert char.energy == pytest.approx(after_act)
+        sim.tick_animation(0.2)                 # normal 播完，进入 follow_up
+        assert char.energy == pytest.approx(after_act)
+        sim.tick_animation(1.1)                 # 整条链播完
+        assert not sim.is_anim_playing
+        assert char.energy == pytest.approx(after_act + 7.0)
 
     def test_energy_released_on_chain_end_if_skipped(self):
-        """手动跳过动画（finish_all_animations）时，剩余暂存能量在链尾兜底发放。"""
+        """手动跳过动画（finish_all_animations）时，中途暂存的能量在链尾兜底发放。"""
         sim = _sim(anim_times={"normal": 1.0})
         char = sim.characters[0]
-        before = char.energy
         _act(sim)
+        after_act = char.energy
         sim.defer_energy(char, 3.0)
-        pending = sum(amount for _, amount, _, _ in sim._pending_energy)
         sim.finish_all_animations()
-        assert char.energy == pytest.approx(before + pending)
+        assert char.energy == pytest.approx(after_act + 3.0)
 
 
 class TestAnimWithRunAndSnapshot:

@@ -485,18 +485,17 @@ class TestA4:
         return sim, char
 
     def test_ally_attack_regen_after_animation(self):
-        """动画播放到一半时回能（不是播完）：1.0s 的动画在 0.5s 时到账。"""
+        """A4 回能在动画开始时就到账（不再等播放）。"""
         sim, char = self._make_anim_sim(normal=1.0)
         _act(sim, "tribbie", SkillType.NORMAL)   # 缇宝先行动（她的攻击不触发 A4）
         sim.finish_all_animations()
         before = char.energy
         _act(sim, "ally", SkillType.NORMAL)      # 队友普攻（动画 1.0s）
         assert sim.is_anim_playing
+        assert char.energy == pytest.approx(before + A4_HIT)   # 动画开始即到账
         sim.tick_animation(0.4)
-        assert char.energy == pytest.approx(before)        # 未过半：不回能
-        sim.tick_animation(0.2)                            # 累计 0.6 ≥ 0.5
-        assert char.energy == pytest.approx(before + A4_HIT)
-        sim.finish_all_animations()                        # 播完不重复回能
+        assert char.energy == pytest.approx(before + A4_HIT)   # 播放中不再变化
+        sim.finish_all_animations()                            # 播完不重复回能
         assert char.energy == pytest.approx(before + A4_HIT)
 
     def test_ally_attack_regen_immediate_without_animation(self):
@@ -508,22 +507,17 @@ class TestA4:
         assert not sim.is_anim_playing
         assert char.energy == pytest.approx(before + A4_HIT)
 
-    def test_regen_deferred_until_ult_animation_ends(self):
-        """插入的终结技（0 AV，无回合结束）也会等它的动画播完再回能。"""
+    def test_regen_at_ult_animation_start(self):
+        """插入的终结技（0 AV，无回合结束）：动画一开始回能就到账。"""
         sim, char = self._make_anim_sim(ultra=1.0)
         ally = sim.characters[1]
         ally.energy = ally.base_stats.energy_max
         before = char.energy
         sim.execute_ultra(1)                               # 队友终结技插队
         assert sim.is_anim_playing
-        # 天赋追击回能 5 + A4 回能 1.5 全部在暂存中（动画播到一半才到账）
-        assert char.energy == pytest.approx(before)
-        pending = sum(
-            amount for uid, amount, _, _ in sim._pending_energy if uid == char.unit_id
-        )
-        assert pending == pytest.approx(5 + A4_HIT)
-        sim.finish_animation()                             # 播完终结技动画
-        assert char.energy == pytest.approx(before + pending)
+        # 天赋追击回能 5 + A4 回能 1.5 在动画开始时一起到账
+        assert char.energy == pytest.approx(before + 5 + A4_HIT)
+        assert not sim._pending_energy
 
 
 # ── 天赋（队友终结技触发追击）─────────────────────────────
