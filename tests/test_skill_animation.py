@@ -291,6 +291,16 @@ class _FollowUpStub:
         sim.make_follow_up_log(char, target, notes="测试追加", action_type=self.action_type)
 
 
+class _UltEnergyStub:
+    """最小模块桩：终结技命中时给自己暂存 99 点能量（用于验证回能时机）。"""
+
+    def on_attack_hit(
+        self, sim, attacker, skill, target, effect, damage, log, action_token,
+    ) -> None:
+        if skill is not None and skill.skill_type == SkillType.ULTRA:
+            sim.defer_energy(attacker, 99.0)
+
+
 class TestExtraAnimations:
     """追击攻击 / 忆灵技 / 秘技也各占一段动画，排在本次技能动画之后。"""
 
@@ -404,6 +414,26 @@ class TestDeferredEnergyAtChainStart:
         sim.defer_energy(char, 3.0)
         sim.finish_all_animations()
         assert char.energy == pytest.approx(after_act + 3.0)
+
+
+    def test_inserted_ult_energy_waits_for_its_own_animation(self):
+        """前一段动画还在播时插队终结技：能量等它的动画开始才到账。"""
+        sim = _sim(anim_times={"normal": 1.0, "ultra": 1.0})
+        caster = sim.characters[1]
+        stub = _UltEnergyStub()
+        sim.char_modules[caster.unit_id] = stub
+        _act(sim, SkillType.NORMAL)              # 甲普攻，动画 1.0s 开始
+        assert [w.skill_type for w in sim.anim_queue] == ["normal"]
+        caster.energy = caster.base_stats.energy_max
+        sim.execute_ultra(1)                     # 乙插队终结技（动画排在普攻后）
+        assert [w.skill_type for w in sim.anim_queue] == ["normal", "ultra"]
+        after_cast = caster.energy               # 已扣终结技耗能，回能未到账
+        assert after_cast == pytest.approx(0.0)
+        # 普攻播完 → 终结技动画开始 → 此时才到账
+        sim.tick_animation(1.1)
+        assert sim.is_anim_playing
+        assert sim.anim_window.skill_type == "ultra"
+        assert caster.energy == pytest.approx(after_cast + 99.0)
 
 
 class TestAnimWithRunAndSnapshot:

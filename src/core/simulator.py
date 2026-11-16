@@ -253,6 +253,11 @@ class AnimationWindow:
     remaining: float                   # 剩余时长（秒）
     defers_turn: bool = False          # 是否为「主行动」动画（播完才执行回合结束结算）
     log_index: int = -1                # 对应日志下标
+    # 挂在本段动画上的延迟回能：[(unit_id, 数量, 是否固定值, 日志下标)]
+    # 本段真正开始播放时才发放（插队终结技的动画排在队尾，能量不能提前到账）
+    energy_credits: list[tuple[str, float, bool, int | None]] = field(
+        default_factory=list, repr=False
+    )
 
     @property
     def elapsed(self) -> float:
@@ -1573,13 +1578,12 @@ class BattleSimulator:
             log_index = next((i for i, item in enumerate(self.logs) if item is log), None)
         self._pending_energy.append((char.unit_id, float(amount), bool(fixed), log_index))
 
-    def _apply_pending_energy(self) -> None:
-        """发放所有暂存能量（幂等：发完即清空），并刷新对应日志的能量快照。"""
-        if not self._pending_energy:
+    def _settle_energy(self, credits: list[tuple[str, float, bool, int | None]]) -> None:
+        """发放一批能量并刷新对应日志的能量快照。"""
+        if not credits:
             return
-        pending, self._pending_energy = self._pending_energy, []
         touched: set[int] = set()
-        for unit_id, amount, fixed, log_index in pending:
+        for unit_id, amount, fixed, log_index in credits:
             char = self._get_character(unit_id)
             if char is None:
                 continue
@@ -1594,10 +1598,24 @@ class BattleSimulator:
             if char is not None:
                 log.energy_after = char.energy
 
+    def _apply_pending_energy(self) -> None:
+        """立即发放所有暂存能量（幂等：发完即清空）。"""
+        if not self._pending_energy:
+            return
+        pending, self._pending_energy = self._pending_energy, []
+        self._settle_energy(pending)
+
+    def _start_energy_credits(self, window: AnimationWindow) -> None:
+        """动画段真正开始播放：发放挂在它上面的延迟回能。"""
+        if not window.energy_credits:
+            return
+        credits, window.energy_credits = window.energy_credits, []
+        self._settle_energy(credits)
+
     def flush_pending_energy(self) -> None:
         """立即发放暂存的延迟回能。
 
-        交互模式下由模拟器在「动画开始时 / 本次行动没有动画」自动调用；
+        交互模式下由模拟器在「动画开始播放 / 本次行动没有动画」自动调用；
         直接调用 `deal_damage` 或模块钩子的场景（如单元测试）可手动调用。
         """
         self._apply_pending_energy()
@@ -1709,6 +1727,7 @@ class BattleSimulator:
         duration = self.anim_time_for(skill) if self.anim_enabled else 0.0
         if duration > 0 or self._pending_anims:
             self.anim_insertions = 0
+            start = len(self.anim_queue)
             if duration > 0:
                 self.anim_queue.append(AnimationWindow(
                     unit_id=char.unit_id,
@@ -1721,11 +1740,28 @@ class BattleSimulator:
                     log_index=len(self.logs) - 1,
                 ))
             self._flush_pending_anims()
-            # 动画链就绪（即将开始播放）：本次行动的回能在这一刻到账
-            self._apply_pending_energy()
+            # 本次行动的回能挂到它自己的第一段动画上：该段真正开始播放时才到账
+            self._attach_energy_credits(start)
             self._deferred_turn_unit = char.unit_id
             return
         self._end_turn(char)
+
+    def _attach_energy_credits(self, start_index: int) -> None:
+        """把暂存能量挂到 anim_queue[start_index] 这段动画上。
+
+        该段已经在播放（是队首）时立即发放；否则等它成为队首
+        （`finish_animation` 播完前一段）时再发放。
+        """
+        if not self._pending_energy:
+            return
+        new_segments = self.anim_queue[start_index:]
+        if not new_segments:
+            return  # 没有新动画段：留给 _flush_energy_if_idle 处理
+        first = new_segments[0]
+        first.energy_credits.extend(self._pending_energy)
+        self._pending_energy = []
+        if first is self.anim_queue[0]:
+            self._start_energy_credits(first)
 
     def queue_extra_anim(self, actor: CharacterUnit, action_type: str, log_index: int) -> None:
         """把「追击攻击 / 忆灵技 / 秘技」的日志登记为一段待播动画。
@@ -1768,6 +1804,7 @@ class BattleSimulator:
         if not self.anim_enabled:
             return
         duration = self.anim_time_for(skill)
+        start = len(self.anim_queue)
         if duration > 0:
             self.anim_insertions += 1
             self.anim_queue.append(AnimationWindow(
@@ -1782,8 +1819,9 @@ class BattleSimulator:
             ))
         # 终结技自身触发的追击链动画排在它后面
         self._flush_pending_anims()
-        # 终结技动画就绪：本次插队的回能在这一刻到账
-        self._apply_pending_energy()
+        # 回能挂到终结技动画段上：等它真正开始播放才到账
+        # （插队时它可能还排在别人的动画后面）
+        self._attach_energy_credits(start)
 
     def finish_animation(self) -> bool:
         """结束队首那一段动画（播完或手动跳过）。
@@ -1796,6 +1834,8 @@ class BattleSimulator:
             return False
         self.anim_queue.pop(0)
         if self.anim_queue:
+            # 下一段开始播放：发放挂在它上面的延迟回能
+            self._start_energy_credits(self.anim_queue[0])
             return True
         # 整条动画链播完：兜底发放尚未结算的暂存能量，再执行延迟的回合结束
         self._apply_pending_energy()

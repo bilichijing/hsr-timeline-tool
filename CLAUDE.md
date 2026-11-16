@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 454 个用例：450 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 455 个用例：451 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -114,7 +114,7 @@ python verify_api.py
 - `anim_insertions`：本次行动内插入的终结技次数（新行动动画入队时清零），界面展示用。
 - `tick_animation(dt)` 递减队首剩余时间，归零时 `finish_animation()`（弹出一段；队列空则执行延迟的回合结束）；`finish_all_animations()` 一次播完整条链（`step()` / `run()` 的兜底入口）；`step()` 开头会先播完残留动画。界面用 100ms `QTimer` 驱动，超时逐段推进；空格 = 结束整条动画链。
 - **自动推进（UI 层）**：勾选 `auto_advance_check` 后，`_maybe_auto_advance()` 在「动画链播完 / 技能无动画 / 开始模拟 / 勾选开关」这几个时机把时间推进到下一个角色回合——期间自动单位（怪物 / 阿哈 / 倒计时 / 敌方攻击调度）连续行动，循环上限 30 次防死循环；角色回合停下等 Q/E。开启时空格不再推进（仅在动画播放中跳过动画），「推进」按钮禁用并显示"自动推进中…"。
-- **延迟回能（`defer_energy`）**：技能自身回能（普攻 20 / 战技 30 / 追击 5 / 忆灵召唤）与缇宝 A4、光锥 23038、不死途天赋这类"攻击回能"的效果，能量先暂存进 `_pending_energy`；**动画链就绪（即将开始播放）时**由 `_apply_pending_energy()` 统一发放（并刷新对应日志的 `energy_after`）。没有动画时 `_flush_energy_if_idle()` 在行动结算末尾发放；动画播放中途才 defer 的能量在链尾 `finish_animation()` 兜底发放。
+- **延迟回能（`defer_energy`）**：技能自身回能（普攻 20 / 战技 30 / 追击 5 / 忆灵召唤）与缇宝 A4、光锥 23038、不死途天赋这类"攻击回能"的效果，能量先暂存进 `_pending_energy`，再**挂到本次行动自己的第一段动画**（`AnimationWindow.energy_credits`）上：该段真正开始播放时才发放（并刷新对应日志的 `energy_after`）——插队终结技的动画排在别人后面时，能量不会提前到账。没有动画时 `_flush_energy_if_idle()` 在行动结算末尾发放；播放中途才 defer 的能量在链尾 `finish_animation()` 兜底发放。
 - `run()` 期间临时关闭 `anim_enabled`（`finally` 恢复），一次性模拟不受动画影响。
 - **语义变化（有意）**：`_end_turn()` 现在在追击链之后执行（旧实现是先 tick 回合结束、再跑 `on_skill_end`）。追击链因此能吃到「本回合」buff，改动涉及伤害数字时属预期。
 - 快照包含 `anim_queue` / `anim_insertions` / `_deferred_turn_unit`，回溯可还原"动画播放中"的中间态。
