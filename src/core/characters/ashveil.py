@@ -207,7 +207,8 @@ class AshveilModule(CharacterModule):
         if char is None:
             return
         self._sync_e1_vulnerability(sim)
-        self._talent_follow_up(sim, char)
+        # 固定回能跟着"被攻击"这次攻击的动画到账（log 即触发攻击的日志）
+        self._talent_follow_up(sim, char, log)
 
     def on_skill_end(
         self,
@@ -390,36 +391,44 @@ class AshveilModule(CharacterModule):
         for enemy in sim.enemies:
             enemy.def_reduce += diff
 
-    def _talent_follow_up(self, sim: BattleSimulator, char: CharacterUnit) -> None:
+    def _talent_follow_up(
+        self,
+        sim: BattleSimulator,
+        char: CharacterUnit,
+        trigger_log: ActionLog | None = None,
+    ) -> None:
         """天赋（受到攻击后）：固定回能 → 充能足够时追击（独立行动）。
 
         由 on_attack_hit 按行动去重后调用（战技 5 段命中只触发一次）。
         固定回能 #7 与充能无关（充能不足时追击不触发，回能照常）。
+
+        Args:
+            trigger_log: 触发天赋的那次攻击日志——固定回能归属于它（即跟着
+                触发攻击的动画段到账，而不是等自己的追击动画）
         """
         talent = get_skill_by_type(char.skills, SkillType.TALENT)
         if talent is None:
             return
         # 固定回能量（#7，8 点）：描述带"固定"字样，不受能量恢复效率影响；
-        # 延迟到本次行动的动画链播完再回能（sim.defer_energy）
+        # 延迟到触发它的那次攻击动画开始时回能（sim.defer_energy）
         talent_energy = module_params(talent, 7, 0)
         # 充能不足则不追击（回能照常；追击是"额外施放"）
         charge_cost = module_params(talent, 3, 1)
         if self.charge < charge_cost:
-            sim.defer_energy(char, talent_energy, fixed=True)
+            sim.defer_energy(char, talent_energy, fixed=True, log=trigger_log)
             return
         self.charge -= charge_cost
         # 天赋追击是独立攻击行动（与触发它的那次攻击分开计数）
         sim.begin_new_action()
         # 追击伤害（#4 倍率）；天赋追加攻击有追加攻击回能（天赋 sp_base=5）
         mult = module_params(talent, 4, 0.0)
-        follow_log = None
         if mult:
-            follow_log = self._follow_up_attack(
+            self._follow_up_attack(
                 sim, char, self._bait(sim), mult,
                 notes="天赋追击", energy_recover=talent.energy_recover,
             )
-        # 天赋固定回能挂在追击日志上，动画播完后连日志的能量快照一起刷新
-        sim.defer_energy(char, talent_energy, fixed=True, log=follow_log)
+        # 天赋固定回能归属于"被攻击"那次攻击：挂在触发攻击的日志上
+        sim.defer_energy(char, talent_energy, fixed=True, log=trigger_log)
         # 获得婪酣（钳制上限；E2 提高上限）
         greed_before = self.greed
         greed_gain = int(module_params(talent, 5, 2))

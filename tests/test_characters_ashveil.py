@@ -307,7 +307,7 @@ class TestTalentTrigger:
         assert ash.energy - energy_before == pytest.approx(13.0)
 
     def test_talent_energy_deferred_until_flush(self):
-        """天赋固定回能 8 点与追击自身回能 5 点都进入暂存，等动画播到一半才发放。"""
+        """天赋固定回能 8 点与追击自身回能 5 点都进入暂存，行动结束（无动画）时发放。"""
         sim = _make_battle()
         self._setup_bait(sim)
         ash = sim.characters[0]
@@ -324,6 +324,28 @@ class TestTalentTrigger:
         assert sim._pending_energy
         sim.flush_pending_energy()                         # 行动结束（无动画）
         assert ash.energy == pytest.approx(before + 13)
+
+    def test_talent_energy_follows_trigger_log(self):
+        """天赋固定回能归属于"触发攻击"的日志（跟着那次攻击的动画到账）。"""
+        sim = _make_battle()
+        self._setup_bait(sim)
+        mate = next(c for c in sim.characters if c.unit_id == "mate")
+        target = next(e for e in sim.enemies if e.unit_id == "enemy_a")
+        effect = next(
+            s.effects[0] for s in mate.skills.values()
+            if s.skill_type == SkillType.NORMAL and s.effects
+        )
+        trigger_log = sim.make_follow_up_log(mate, target, notes="测试攻击")
+        sim.deal_damage(mate, target, effect, skill_type=SkillType.NORMAL, log=trigger_log)
+        trigger_index = next(
+            i for i, log in enumerate(sim.logs) if log is trigger_log
+        )
+        talent_credits = [
+            c for c in sim._pending_energy if c[0] == "ashveil" and c[1] == pytest.approx(8.0)
+        ]
+        assert talent_credits, "天赋 8 点回能应已暂存"
+        # 8 点挂在触发攻击的日志上；追击自身的 5 点挂在追击日志上
+        assert talent_credits[0][3] == trigger_index
 
     def test_attack_on_non_bait_does_not_trigger(self):
         sim = _make_battle()

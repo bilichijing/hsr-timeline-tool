@@ -1582,21 +1582,24 @@ class BattleSimulator:
         """发放一批能量并刷新对应日志的能量快照。"""
         if not credits:
             return
-        touched: set[int] = set()
+        # 记录"该回能对象从哪条日志开始需要刷新"（取最小下标）
+        base: dict[str, int] = {}
         for unit_id, amount, fixed, log_index in credits:
             char = self._get_character(unit_id)
             if char is None:
                 continue
             self.recover_energy(char, amount, fixed=fixed)
-            # 只有"该回能对象自己的日志"才刷新，避免改到别人行动的日志
-            if log_index is not None and 0 <= log_index < len(self.logs):
-                if self.logs[log_index].actor_id == unit_id:
-                    touched.add(log_index)
-        for index in touched:
-            log = self.logs[index]
-            char = self._get_character(log.actor_id)
-            if char is not None:
-                log.energy_after = char.energy
+            if log_index is not None and log_index >= 0:
+                base[unit_id] = min(base.get(unit_id, log_index), log_index)
+        # 刷新该角色在这条日志及之后的能量快照：
+        # 回能可能挂在"触发攻击"的日志上，而它自己的追击日志更晚创建
+        for unit_id, start in base.items():
+            char = self._get_character(unit_id)
+            if char is None:
+                continue
+            for index in range(start, len(self.logs)):
+                if self.logs[index].actor_id == unit_id:
+                    self.logs[index].energy_after = char.energy
 
     def _apply_pending_energy(self) -> None:
         """立即发放所有暂存能量（幂等：发完即清空）。"""
