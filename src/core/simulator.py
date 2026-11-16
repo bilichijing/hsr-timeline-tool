@@ -1156,10 +1156,10 @@ class BattleSimulator:
             # 主伤害 + 追击链已结算完毕 → 结束回合；
             # 若该技能配置了动画时长（交互模式），改为入队动画、延迟回合结束，
             # 动画播放期间可插入终结技（见 AnimationWindow / finish_animation）。
-            self._end_turn_or_open_window(char, skill)
+            self._end_turn_or_open_window(char, skill, log)
         else:
             # 插入的终结技：动画追加到队尾（伤害已立即结算）
-            self._enqueue_ult_animation(char, skill)
+            self._enqueue_ult_animation(char, skill, log)
         # 本次行动没有动画待播（未开动画 / 时长 0）：暂存能量立即到账
         self._flush_energy_if_idle()
 
@@ -1718,7 +1718,12 @@ class BattleSimulator:
             self._dispatch_relic_hook(relic_module, "on_turn_end", self, char)
         self.action_queue.advance()
 
-    def _end_turn_or_open_window(self, char: CharacterUnit, skill: Skill) -> None:
+    def _end_turn_or_open_window(
+        self,
+        char: CharacterUnit,
+        skill: Skill,
+        log: ActionLog | None = None,
+    ) -> None:
         """行动结算完毕：按动画时长决定「立即结束回合」还是「入队延迟结束」。
 
         主行动动画 ``defers_turn=True``：整条动画链播完后才执行回合结束结算。
@@ -1737,19 +1742,29 @@ class BattleSimulator:
                     duration=duration,
                     remaining=duration,
                     defers_turn=True,
-                    log_index=len(self.logs) - 1,
+                    log_index=self._log_index_of(log),
                 ))
             self._flush_pending_anims()
-            # 本次行动的回能挂到它自己的第一段动画上：该段真正开始播放时才到账
+            # 本次行动的回能按"所属攻击日志"挂到对应动画段上，该段开始播放时才到账
             self._attach_energy_credits(start)
             self._deferred_turn_unit = char.unit_id
             return
         self._end_turn(char)
 
-    def _attach_energy_credits(self, start_index: int) -> None:
-        """把暂存能量挂到 anim_queue[start_index] 这段动画上。
+    def _log_index_of(self, log: ActionLog | None) -> int:
+        """日志在 `self.logs` 中的下标（按对象标识查找；找不到返回 -1）。"""
+        if log is None:
+            return -1
+        return next((i for i, item in enumerate(self.logs) if item is log), -1)
 
-        该段已经在播放（是队首）时立即发放；否则等它成为队首
+    def _attach_energy_credits(self, start_index: int) -> None:
+        """把暂存能量挂到本次行动新增的动画段上。
+
+        归属规则：按 `defer_energy(..., log=...)` 的日志找到对应动画段
+        （主行动段 / 追击段 / 终结技段各自独立）；找不到对应段（如天赋、
+        召唤没有日志）则挂到本次行动的第一段。
+
+        某段已经在播放（是队首）时立即发放；否则等它成为队首
         （`finish_animation` 播完前一段）时再发放。
         """
         if not self._pending_energy:
@@ -1757,11 +1772,21 @@ class BattleSimulator:
         new_segments = self.anim_queue[start_index:]
         if not new_segments:
             return  # 没有新动画段：留给 _flush_energy_if_idle 处理
-        first = new_segments[0]
-        first.energy_credits.extend(self._pending_energy)
+        fallback = new_segments[0]
+        by_log = {
+            window.log_index: window
+            for window in new_segments
+            if window.log_index >= 0
+        }
+        for unit_id, amount, fixed, log_index in self._pending_energy:
+            target = by_log.get(log_index) if log_index is not None else None
+            (target or fallback).energy_credits.append(
+                (unit_id, amount, fixed, log_index)
+            )
         self._pending_energy = []
-        if first is self.anim_queue[0]:
-            self._start_energy_credits(first)
+        head = self.anim_queue[0] if self.anim_queue else None
+        if head is not None and any(head is window for window in new_segments):
+            self._start_energy_credits(head)
 
     def queue_extra_anim(self, actor: CharacterUnit, action_type: str, log_index: int) -> None:
         """把「追击攻击 / 忆灵技 / 秘技」的日志登记为一段待播动画。
@@ -1796,7 +1821,12 @@ class BattleSimulator:
         self.anim_queue.extend(self._pending_anims)
         self._pending_anims = []
 
-    def _enqueue_ult_animation(self, char: CharacterUnit, skill: Skill) -> None:
+    def _enqueue_ult_animation(
+        self,
+        char: CharacterUnit,
+        skill: Skill,
+        log: ActionLog | None = None,
+    ) -> None:
         """插入的终结技：伤害已立即结算，把它的动画排到动画链队尾。
 
         FIFO 保证「插入顺序 = 播放顺序」：外层普攻/战技动画播完后才播终结技动画。
@@ -1815,12 +1845,11 @@ class BattleSimulator:
                 duration=duration,
                 remaining=duration,
                 defers_turn=False,
-                log_index=len(self.logs) - 1,
+                log_index=self._log_index_of(log),
             ))
         # 终结技自身触发的追击链动画排在它后面
         self._flush_pending_anims()
-        # 回能挂到终结技动画段上：等它真正开始播放才到账
-        # （插队时它可能还排在别人的动画后面）
+        # 回能按所属日志挂到对应动画段（终结技段 / 追击段），该段开播才到账
         self._attach_energy_credits(start)
 
     def finish_animation(self) -> bool:

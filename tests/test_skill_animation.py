@@ -14,12 +14,14 @@ from __future__ import annotations
 import pytest
 
 from src.core.character_factory import make_preset_character
+from src.core.damage import DamageType
 from src.core.simulator import BattleSimulator, EnemyState, PlayerAction
 from src.core.skill import (
     ANIM_TIME_KEYS,
     ANIM_TIME_LABELS,
     DEFAULT_ANIM_TIMES,
     Skill,
+    SkillEffect,
     SkillType,
 )
 
@@ -292,13 +294,50 @@ class _FollowUpStub:
 
 
 class _UltEnergyStub:
-    """最小模块桩：终结技命中时给自己暂存 99 点能量（用于验证回能时机）。"""
+    """最小模块桩：终结技命中时给自己暂存能量（用于验证回能时机）。"""
+
+    def __init__(self, amount: float = 99.0) -> None:
+        self.amount = amount
 
     def on_attack_hit(
         self, sim, attacker, skill, target, effect, damage, log, action_token,
     ) -> None:
         if skill is not None and skill.skill_type == SkillType.ULTRA:
-            sim.defer_energy(attacker, 99.0)
+            sim.defer_energy(attacker, self.amount, log=log)
+
+
+class _FollowUpEnergyStub:
+    """最小模块桩：命中时给攻击者暂存指定能量（用于验证回能归属）。"""
+
+    def __init__(self, amount: float) -> None:
+        self.amount = amount
+
+    def on_attack_hit(
+        self, sim, attacker, skill, target, effect, damage, log, action_token,
+    ) -> None:
+        sim.defer_energy(attacker, self.amount, log=log)
+
+
+class _FollowUpWithHitStub:
+    """最小模块桩：终结技后追加一段带命中的追击，并给追击挂回能。"""
+
+    def __init__(self, energy: float = 0.0) -> None:
+        self.energy = energy
+
+    def on_skill_end(self, sim, char, skill, action, target, log) -> None:
+        if skill is None or skill.skill_type != SkillType.ULTRA or target is None:
+            return
+        fu_log = sim.make_follow_up_log(char, target, notes="测试追击")
+        effect = SkillEffect(
+            damage_type=DamageType.NORMAL,
+            multiplier=1.0,
+            toughness_damage=5,
+            element=char.element,
+        )
+        sim.deal_damage(char, target, effect, skill_type=SkillType.FOLLOW_UP, log=fu_log)
+        if self.energy:
+            # 回能挂在"追击日志"上 → 应等追击动画开始才到账
+            sim.defer_energy(char, self.energy, log=fu_log)
 
 
 class TestExtraAnimations:
@@ -434,6 +473,27 @@ class TestDeferredEnergyAtChainStart:
         assert sim.is_anim_playing
         assert sim.anim_window.skill_type == "ultra"
         assert caster.energy == pytest.approx(after_cast + 99.0)
+
+
+    def test_follow_up_energy_waits_for_follow_up_animation(self):
+        """终结技 + 追击链：追击段的回能要等追击动画开始才到账。"""
+        sim = _sim(anim_times={"normal": 1.0, "ultra": 1.0, "follow_up": 1.0})
+        caster = sim.characters[1]
+        sim.char_modules["stub_ult"] = _UltEnergyStub(30.0)
+        _act(sim, SkillType.NORMAL)
+        assert [w.skill_type for w in sim.anim_queue] == ["normal"]
+        # 此时才装"终结技后追加追击（带 20 回能）"的桩：只给终结技加追击段
+        sim.char_modules["stub_fu"] = _FollowUpWithHitStub(energy=20.0)
+        caster.energy = caster.base_stats.energy_max
+        sim.execute_ultra(1)
+        assert [w.skill_type for w in sim.anim_queue] == ["normal", "ultra", "follow_up"]
+        assert caster.energy == pytest.approx(0.0)             # 扣耗能后
+        sim.tick_animation(1.1)                                # 普攻播完 → 终结技开播
+        assert sim.anim_window.skill_type == "ultra"
+        assert caster.energy == pytest.approx(30.0)            # 只有终结技段
+        sim.tick_animation(1.1)                                # 终结技播完 → 追击开播
+        assert sim.anim_window.skill_type == "follow_up"
+        assert caster.energy == pytest.approx(30.0 + 20.0)     # 追击段到账
 
 
 class TestAnimWithRunAndSnapshot:
