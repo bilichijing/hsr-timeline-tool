@@ -3769,12 +3769,20 @@ class BattleSimulatorWindow(QMainWindow):
         final = char.final_stats()
         base = self._char_base_stats(char_index)
 
+        def _num(value: float) -> str:
+            """精确数值文本：保留小数并去掉末尾多余的 0（853.776 / 388.08 / 106）。"""
+            text = f"{value:.4f}".rstrip("0").rstrip(".")
+            return text if text not in ("", "-0") else "0"
+
+        def _pct(value: float) -> str:
+            return f"{_num(value * 100)}%"
+
         def _fmt_pair(value: float, base_value: float, pct: bool = False) -> str:
-            """基础 + 增量 = 最终 或 仅最终。"""
+            """基础 + 增量 = 最终 或 仅最终（战斗中面板显示精确小数）。"""
+            fmt = _pct if pct else _num
             if base is not None:
-                fmt = lambda v: f"{v * 100:.1f}%" if pct else f"{v:.1f}" if base_value < 100 else f"{v:.0f}"
                 return f"{fmt(base_value)} + {fmt(value - base_value)} = {fmt(value)}"
-            return f"{value * 100:.1f}%" if pct else f"{value:.1f}"
+            return fmt(value)
 
         def _stats_text(show_base: bool) -> str:
             if show_base and base is not None:
@@ -3787,9 +3795,10 @@ class BattleSimulatorWindow(QMainWindow):
                     f"   |   暴击伤害 {_fmt_pair(final.crit_dmg, base.crit_dmg, pct=True)}"
                 )
             return (
-                f"生命 {final.hp:.0f}   |   攻击 {final.atk:.0f}   |   防御 {final.defense:.0f}\n"
-                f"速度 {final.spd:.1f}   |   暴击率 {final.crit_rate * 100:.1f}%"
-                f"   |   暴击伤害 {final.crit_dmg * 100:.1f}%"
+                f"生命 {_num(final.hp)}   |   攻击 {_num(final.atk)}"
+                f"   |   防御 {_num(final.defense)}\n"
+                f"速度 {_num(final.spd)}   |   暴击率 {_pct(final.crit_rate)}"
+                f"   |   暴击伤害 {_pct(final.crit_dmg)}"
             )
 
         main_stats = QLabel(_stats_text(False))  # 默认仅最终值
@@ -3806,13 +3815,13 @@ class BattleSimulatorWindow(QMainWindow):
 
         # 展开详情：其它属性（默认隐藏）
         detail_stats = QLabel(
-            f"击破特攻 {final.break_effect * 100:.1f}%"
-            f"   |   效果命中 {final.effect_hit * 100:.1f}%"
-            f"   |   效果抵抗 {final.effect_res * 100:.1f}%\n"
-            f"能量恢复效率 {final.energy_regen * 100:.1f}%"
-            f"   |   治疗量加成 {final.outgoing_heal * 100:.1f}%"
-            f"   |   属性增伤 {final.dmg_bonus * 100:.1f}%\n"
-            f"能量 {char.energy:.0f}/{final.energy_max:.0f}"
+            f"击破特攻 {_pct(final.break_effect)}"
+            f"   |   效果命中 {_pct(final.effect_hit)}"
+            f"   |   效果抵抗 {_pct(final.effect_res)}\n"
+            f"能量恢复效率 {_pct(final.energy_regen)}"
+            f"   |   治疗量加成 {_pct(final.outgoing_heal)}"
+            f"   |   属性增伤 {_pct(final.dmg_bonus)}\n"
+            f"能量 {_num(char.energy)}/{_num(final.energy_max)}"
         )
         detail_stats.setWordWrap(True)
         detail_stats.setStyleSheet(f"color: {Colors.TEXT_SECONDARY};")
