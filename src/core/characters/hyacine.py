@@ -42,6 +42,8 @@ SUNNY_HP_FLAT_ID = "hyacine_sunny_hp_flat"
 TECH_HP_PCT_ID = "hyacine_tech_hp_pct"
 TECH_HP_FLAT_ID = "hyacine_tech_hp_flat"
 TRACE_CRIT_BUFF_ID = "hyacine_trace_cloud_crit"
+STORM_HP_PCT_ID = "hyacine_storm_hp_pct"
+STORM_HP_FLAT_ID = "hyacine_storm_hp_flat"
 
 
 def _memo_level_params(raw: dict, skill_id: str, level: int) -> list[float]:
@@ -79,6 +81,13 @@ class HyacineModule(CharacterModule):
     trace_crit_rate: float = 0.0
     trace_heal_hp_ratio: float = 0.0
     trace_heal_bonus: float = 0.0
+    # 额外能力【暴风停歇】：高速时生命上限提高 / 每点超出速度提高治疗量
+    trace_storm_speed_threshold: float = 0.0
+    trace_storm_hp_pct: float = 0.0
+    trace_storm_step: float = 1.0
+    trace_storm_heal_per_point: float = 0.0
+    trace_storm_max_excess: float = 0.0
+    storm_active: bool = False
     # 自动治疗判定快照
     _hp_snapshot: dict[str, float] = {}
 
@@ -120,6 +129,8 @@ class HyacineModule(CharacterModule):
             self._apply_tech_hp_buffs(sim, char, max_pct, turns)
             self.tech_turns = turns
         self._read_cloud_trace(sim, char)
+        self._read_storm_trace(char)
+        self._sync_storm(sim, char)
         self._update_hp_snapshot(sim)
 
     def _read_cloud_trace(self, sim: BattleSimulator, char: CharacterUnit) -> None:
@@ -160,6 +171,65 @@ class HyacineModule(CharacterModule):
                 stack_rule=StackRule.NO_STACK_SAME_NAME,
             ))
 
+    def _read_storm_trace(self, char: CharacterUnit) -> None:
+        """额外能力【暴风停歇】：速度 > #1 时，风堇与小伊卡生命上限提高 #2；
+
+        之后每超出 #3 点速度，风堇与小伊卡提供的治疗量提高 #4，
+        最多计入 #5 点超出的速度。
+        """
+        self.trace_storm_speed_threshold = 0.0
+        self.trace_storm_hp_pct = 0.0
+        self.trace_storm_step = 1.0
+        self.trace_storm_heal_per_point = 0.0
+        self.trace_storm_max_excess = 0.0
+        self.storm_active = False
+        for group in char.skill_trees_raw.values():
+            if not isinstance(group, dict):
+                continue
+            for point in group.values():
+                if not isinstance(point, dict) or point.get("point_type") != 3:
+                    continue
+                if point.get("point_name") != "暴风停歇":
+                    continue
+                params = point.get("param_list") or []
+                if len(params) >= 1:
+                    self.trace_storm_speed_threshold = float(params[0])
+                if len(params) >= 2:
+                    self.trace_storm_hp_pct = float(params[1])
+                if len(params) >= 3:
+                    self.trace_storm_step = max(1.0, float(params[2]))
+                if len(params) >= 4:
+                    self.trace_storm_heal_per_point = float(params[3])
+                if len(params) >= 5:
+                    self.trace_storm_max_excess = float(params[4])
+                break
+
+    def _storm_heal_bonus(self, char: CharacterUnit) -> float:
+        """暴风停歇提供的治疗量加成（每点超出速度 +1%，有上限）。"""
+        if self.trace_storm_heal_per_point <= 0 or self.trace_storm_speed_threshold <= 0:
+            return 0.0
+        excess = char.final_stats().spd - self.trace_storm_speed_threshold
+        excess = max(0.0, min(excess, self.trace_storm_max_excess))
+        return excess / self.trace_storm_step * self.trace_storm_heal_per_point
+
+    def _sync_storm(self, sim: BattleSimulator, char: CharacterUnit) -> None:
+        """按当前速度同步【暴风停歇】的生命上限加成（风堇 + 小伊卡同享）。"""
+        if self.trace_storm_hp_pct <= 0:
+            return
+        active = char.final_stats().spd > self.trace_storm_speed_threshold
+        if active == self.storm_active:
+            return
+        self.storm_active = active
+        self._apply_max_hp_delta(
+            sim, char,
+            pct=self.trace_storm_hp_pct if active else 0.0,
+            flat=0.0,
+            pct_id=STORM_HP_PCT_ID,
+            flat_id=STORM_HP_FLAT_ID,
+            turns=0,
+            removing=not active,
+        )
+
     # ── 回合/行动判定 ─────────────────────────────────
     def on_turn_start(self, sim: BattleSimulator, char: CharacterUnit) -> None:
         self._check_auto_heal(sim)
@@ -172,6 +242,8 @@ class HyacineModule(CharacterModule):
                 self.sunny_turns -= 1
                 if self.sunny_turns <= 0:
                     self._remove_sunny_buffs(sim)
+            # 速度可能被 buff 改变：重新同步【暴风停歇】的生命上限加成
+            self._sync_storm(sim, char)
         self._update_hp_snapshot(sim)
 
     def on_enemy_act(self, sim: BattleSimulator, enemy: EnemyState, log: ActionLog) -> None:
@@ -267,6 +339,8 @@ class HyacineModule(CharacterModule):
             and target.current_hp <= target.final_stats().hp * self.trace_heal_hp_ratio
         ):
             amount *= 1.0 + self.trace_heal_bonus
+        # 暴风停歇：每超出阈值 1 点速度，治疗量提高 #4（最多计入 #5 点）
+        amount *= 1.0 + self._storm_heal_bonus(healer)
         actual, raw = sim.heal(healer, target, amount, source=source)
         self._record_healing(raw)
 

@@ -404,3 +404,59 @@ class TestCloudTrace:
         before = char.current_hp
         module._heal_ally(sim, char, char, 100.0)
         assert char.current_hp - before == pytest.approx(100.0)
+
+
+class TestStormTrace:
+    """额外能力【暴风停歇】：速度 > 200 时生命上限 +20%，超速提高治疗量。"""
+
+    PARAMS = [200, 0.2, 1, 0.01, 200]
+
+    def _make_with_trace(self, spd_flat: float) -> CharacterUnit:
+        char = _make_hyacine()
+        char.bonus_stats = StatBonus(spd_flat=spd_flat)
+        char.skill_trees_raw = {
+            "group": {
+                "point": {
+                    "point_type": 3,
+                    "point_name": "暴风停歇",
+                    "param_list": list(self.PARAMS),
+                },
+            },
+        }
+        return char
+
+    def test_hp_buff_and_memo_inherit(self):
+        """速度 260 → 生命上限 10000×(1+秘技20%+暴风20%)；小伊卡继承 50%。"""
+        char = self._make_with_trace(160)
+        sim = _make_sim(char)
+        module = _module(sim)
+        assert char.final_stats().spd == pytest.approx(260)
+        assert char.final_stats().hp == pytest.approx(10000 * 1.4)
+        module._summon_memosprite(sim, char)
+        assert module.memosprite_max_hp == pytest.approx(10000 * 1.4 * 0.5)
+
+    def test_no_buff_below_threshold(self):
+        """速度 100 → 只吃秘技 20%，无暴风加成。"""
+        char = self._make_with_trace(0)
+        sim = _make_sim(char)
+        assert char.final_stats().hp == pytest.approx(10000 * 1.2)
+
+    def test_heal_bonus_per_excess_speed(self):
+        """超出 60 点速度 → 治疗量 ×(1+60%)；未达阈值无加成。"""
+        char = self._make_with_trace(160)
+        sim = _make_sim(char)
+        module = _module(sim)
+        max_hp = char.final_stats().hp
+        char.current_hp = max_hp * 0.8       # > 50%：不吃阴云莞尔
+        before = char.current_hp
+        module._heal_ally(sim, char, char, 100.0)
+        assert char.current_hp - before == pytest.approx(160.0)
+
+        slow = self._make_with_trace(0)
+        slow_sim = _make_sim(slow)
+        slow_module = _module(slow_sim)
+        slow_max = slow.final_stats().hp
+        slow.current_hp = slow_max * 0.8
+        before_slow = slow.current_hp
+        slow_module._heal_ally(slow_sim, slow, slow, 100.0)
+        assert slow.current_hp - before_slow == pytest.approx(100.0)
