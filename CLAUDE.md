@@ -58,6 +58,7 @@ python verify_api.py
   - `theme.py` — 深色 QSS（`DARK_STYLE`）与颜色常量（`Colors`、`ELEMENT_COLORS`、`PATH_COLORS`），样式集中于此，不在控件里硬编码。
   - `widgets/` — 复用控件：`character_picker`（真实角色选择器，含图标下载）、`lightcone_picker`（光锥选择器 + 叠影 1~5）、`relic_picker`（遗器套装选择器）、`relic_config`（6 部位遗器配置：套装 / 主词条 / 副词条）、`timeline_gantt`（甘特图）、`damage_pie`、`damage_breakdown`（伤害乘区展开弹窗，双击伤害明细行打开）、`memosprite_panel`（忆灵面板弹窗：小伊卡生命 / 增伤 / 暴击 / 忆灵技基础值，交互页「忆灵面板」按钮打开）、`sp_indicator`、`energy_orb`、`enemy_target`。
   - **面板计算只有一个入口** `BattleSimulatorWindow._apply_row_panel(row)`：角色详情加载完成、选光锥、配遗器、freesr 导入都调它（内部 `compute_panel_breakdown()` → `apply_lightcone_panel_bonus()` → `apply_relic_set_panel_bonus()`），改动面板逻辑不要另写分支。
+  表格只负责**显示**（HP/ATK/DEF 取整、速度 1 位小数、百分比 1 位小数）；`_collect_config()` 构建战斗单位时用的是 `panel_white_base` / `panel_green_bonus` 里的**精确浮点**（不回读单元格）；若用户手动改过某个单元格（单元格文本与精确值格式化结果不一致），该属性才回退成表格值。
 
 - **`tests/`** — pytest（扁平结构 `tests/test_*.py`）；`conftest.py` 提供 `tests/fixtures/*.json`（角色 / 光锥 / 遗器列表与详情、怪物列表）作为 fixtures。
 

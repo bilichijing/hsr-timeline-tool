@@ -1,4 +1,4 @@
-"""战斗模拟器 GUI 主窗口。
+﻿"""战斗模拟器 GUI 主窗口。
 
 精致深色游戏风界面：侧栏 + 主区域 Tab 布局。
 - 侧栏：队伍快速概览
@@ -13,7 +13,7 @@ from __future__ import annotations
 import copy
 import json
 import sys
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields as dataclass_fields
 from pathlib import Path
 
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal
@@ -2590,6 +2590,8 @@ class BattleSimulatorWindow(QMainWindow):
                 char.skill_trees_raw = row_data.skill_trees_raw
                 # HP/ATK/DEF/SPD 使用“白字基础 + 绿字加成”拆分，
                 # 保证进战后百分比攻击/生命/防御/速度 buff 只乘白字基础。
+                # 注意：这里用**精确浮点**（不回读表格的取整显示值），
+                # 表格里的整数 / 1 位小数百分比只用于展示。
                 white = row_data.panel_white_base or {}
                 green = row_data.panel_green_bonus or {}
                 if white:
@@ -2597,53 +2599,70 @@ class BattleSimulatorWindow(QMainWindow):
                     char.base_stats.atk_base = float(white.get("atk", char.base_stats.atk_base))
                     char.base_stats.def_base = float(white.get("def", char.base_stats.def_base))
                     char.base_stats.spd_base = float(white.get("spd", char.base_stats.spd_base))
-                    char.bonus_stats.hp_pct = float(green.get("hp_pct", 0.0))
-                    char.bonus_stats.hp_flat = float(green.get("hp_flat", 0.0))
-                    char.bonus_stats.atk_pct = float(green.get("atk_pct", 0.0))
-                    char.bonus_stats.atk_flat = float(green.get("atk_flat", 0.0))
-                    char.bonus_stats.def_pct = float(green.get("def_pct", 0.0))
-                    char.bonus_stats.def_flat = float(green.get("def_flat", 0.0))
-                    char.bonus_stats.spd_pct = float(green.get("spd_pct", 0.0))
-                    char.bonus_stats.spd_flat = float(green.get("spd_flat", 0.0))
+                    # 绿字全字段（含暴击 / 暴伤 / 击破特攻 / 抗性穿透 / 增伤 / 分属性增伤…）
+                    for field_def in dataclass_fields(StatBonus):
+                        if field_def.name not in green:
+                            continue
+                        value = green[field_def.name]
+                        if field_def.name == "elemental_dmg_bonus":
+                            char.bonus_stats.elemental_dmg_bonus = dict(value or {})
+                        else:
+                            setattr(
+                                char.bonus_stats, field_def.name, float(value or 0.0)
+                            )
 
-                    def _sync_flat(base_attr: str, pct_attr: str, flat_attr: str, target: float) -> None:
+                    # 用户手动改过的单元格以表格值为准（覆盖精确面板）
+                    def _override_total(
+                        cell_col: int,
+                        base_attr: str,
+                        pct_attr: str,
+                        flat_attr: str,
+                        expected_text: str,
+                    ) -> None:
+                        if cell_text(row, cell_col, "") == expected_text:
+                            return
                         base = getattr(char.base_stats, base_attr)
                         pct = getattr(char.bonus_stats, pct_attr)
                         flat = getattr(char.bonus_stats, flat_attr)
-                        current = base * (1 + pct) + flat
-                        setattr(char.bonus_stats, flat_attr, flat + target - current)
+                        target = cell_float(row, cell_col, base * (1 + pct) + flat)
+                        setattr(char.bonus_stats, flat_attr, flat + target - (base * (1 + pct) + flat))
 
-                    _sync_flat("hp_base", "hp_pct", "hp_flat", cell_float(row, COL_HP, char.final_stats().hp))
-                    _sync_flat("atk_base", "atk_pct", "atk_flat", cell_float(row, COL_ATK, char.final_stats().atk))
-                    _sync_flat("def_base", "def_pct", "def_flat", cell_float(row, COL_DEF, char.final_stats().defense))
-                    _sync_flat("spd_base", "spd_pct", "spd_flat", cell_float(row, COL_SPD, char.final_stats().spd))
+                    cur = char.final_stats()
+                    _override_total(COL_HP, "hp_base", "hp_pct", "hp_flat", str(int(cur.hp)))
+                    _override_total(COL_ATK, "atk_base", "atk_pct", "atk_flat", str(int(cur.atk)))
+                    _override_total(COL_DEF, "def_base", "def_pct", "def_flat", str(int(cur.defense)))
+                    _override_total(COL_SPD, "spd_base", "spd_pct", "spd_flat", f"{cur.spd:.1f}")
+
+                    for col, field_name, base_value in (
+                        (COL_CRIT_RATE, "crit_rate", char.base_stats.crit_rate),
+                        (COL_CRIT_DMG, "crit_dmg", char.base_stats.crit_dmg),
+                        (COL_BREAK_EFFECT, "break_effect", 0.0),
+                        (COL_EFFECT_RES, "effect_res", 0.0),
+                        (COL_ENERGY_REGEN, "energy_regen", 0.0),
+                        (COL_EFFECT_HIT, "effect_hit", 0.0),
+                        (COL_OUTGOING_HEAL, "outgoing_heal", 0.0),
+                        (COL_DMG_BONUS, "dmg_bonus", 0.0),
+                    ):
+                        total = base_value + getattr(char.bonus_stats, field_name)
+                        if cell_text(row, col, "") == f"{total * 100:.1f}%":
+                            continue
+                        setattr(
+                            char.bonus_stats, field_name,
+                            cell_float(row, col, total) - base_value,
+                        )
                 else:
-                    # 旧缓存没有拆分明细：保持原来的总面板作为基础
+                    # 旧缓存没有拆分明细：保持原来的总面板（表格显示值）作为基础
                     char.base_stats.hp_base = cell_float(row, COL_HP, char.base_stats.hp_base)
                     char.base_stats.atk_base = cell_float(row, COL_ATK, char.base_stats.atk_base)
                     char.base_stats.def_base = cell_float(row, COL_DEF, char.base_stats.def_base)
                     char.base_stats.spd_base = cell_float(row, COL_SPD, char.base_stats.spd_base)
-
-                # 面板绿字里没有对应表格列的字段（分属性增伤 / 追加攻击增伤）
-                # 直接从绿字带进战斗，避免这些套装/光锥效果丢失
-                if green:
-                    char.bonus_stats.elemental_dmg_bonus = dict(
-                        green.get("elemental_dmg_bonus") or {}
-                    )
-                    char.bonus_stats.follow_up_dmg_bonus = float(
-                        green.get("follow_up_dmg_bonus", 0.0) or 0.0
-                    )
-                    char.bonus_stats.follow_up_crit_dmg_bonus = float(
-                        green.get("follow_up_crit_dmg_bonus", 0.0) or 0.0
-                    )
-
-                char.base_stats.crit_rate = cell_float(row, COL_CRIT_RATE, char.base_stats.crit_rate)
-                char.base_stats.crit_dmg = cell_float(row, COL_CRIT_DMG, char.base_stats.crit_dmg)
-                char.base_stats.break_effect = cell_float(row, COL_BREAK_EFFECT, 0.0)
-                char.base_stats.effect_res = cell_float(row, COL_EFFECT_RES, 0.0)
-                char.base_stats.energy_regen = cell_float(row, COL_ENERGY_REGEN, 0.0)
-                char.base_stats.effect_hit = cell_float(row, COL_EFFECT_HIT, 0.0)
-                char.base_stats.outgoing_heal = cell_float(row, COL_OUTGOING_HEAL, 0.0)
+                    char.base_stats.crit_rate = cell_float(row, COL_CRIT_RATE, char.base_stats.crit_rate)
+                    char.base_stats.crit_dmg = cell_float(row, COL_CRIT_DMG, char.base_stats.crit_dmg)
+                    char.base_stats.break_effect = cell_float(row, COL_BREAK_EFFECT, 0.0)
+                    char.base_stats.effect_res = cell_float(row, COL_EFFECT_RES, 0.0)
+                    char.base_stats.energy_regen = cell_float(row, COL_ENERGY_REGEN, 0.0)
+                    char.base_stats.effect_hit = cell_float(row, COL_EFFECT_HIT, 0.0)
+                    char.base_stats.outgoing_heal = cell_float(row, COL_OUTGOING_HEAL, 0.0)
                 characters.append(char)
                 continue
 
