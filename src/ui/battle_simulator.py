@@ -91,6 +91,7 @@ from src.ui.theme import DARK_STYLE, Colors, ELEMENT_COLORS, PATH_COLORS
 from src.ui.widgets.character_picker import CharacterPickerDialog, ICONS_DIR, _load_character_icon
 from src.ui.widgets.damage_breakdown import DamageBreakdownDialog
 from src.ui.widgets.damage_pie import DamagePieChartWidget
+from src.ui.widgets.memosprite_panel import MemospritePanelDialog
 from src.ui.widgets.enemy_target import EnemyTargetWidget
 from src.ui.widgets.lightcone_picker import LightconePickerDialog
 from src.ui.widgets.relic_config import RelicConfigDialog, relic_slot_summary
@@ -957,6 +958,13 @@ class BattleSimulatorWindow(QMainWindow):
         # SP 图标（右侧）
         self.sp_indicator = SPIndicatorWidget()
         energy_layout.addWidget(self.sp_indicator)
+        # 忆灵面板（风堇的小伊卡在场时可查看其面板）
+        self.btn_memosprite = QPushButton("忆灵面板")
+        self.btn_memosprite.setFocusPolicy(Qt.NoFocus)
+        self.btn_memosprite.setToolTip("查看风堇的忆灵（小伊卡）面板与忆灵技数据")
+        self.btn_memosprite.clicked.connect(self._show_memosprite_panel)
+        self.btn_memosprite.setEnabled(False)
+        energy_layout.addWidget(self.btn_memosprite)
         layout.addWidget(energy_group)
 
         # 技能动画时间（按技能类型全局配置；动画播放期间可插入终结技，超时自动结束回合）
@@ -1196,6 +1204,30 @@ class BattleSimulatorWindow(QMainWindow):
             return
         dlg = DamageBreakdownDialog(log, self)
         dlg.exec()
+
+    def _memosprite_panel_data(self) -> dict | None:
+        """当前交互模拟中在场忆灵的面板数据（没有则 None）。"""
+        sim = self._interactive_sim
+        if sim is None:
+            return None
+        for module in sim.char_modules.values():
+            fn = getattr(module, "memosprite_panel", None)
+            if callable(fn):
+                panel = fn(sim)
+                if panel is not None:
+                    return panel
+        return None
+
+    def _show_memosprite_panel(self) -> None:
+        """打开忆灵面板（小伊卡生命 / 增伤 / 暴击 / 忆灵技基础值等）。"""
+        panel = self._memosprite_panel_data()
+        if panel is None:
+            QMessageBox.information(
+                self, "忆灵面板",
+                "当前没有处于战斗中的忆灵（风堇未召唤小伊卡，或小伊卡已离场）。",
+            )
+            return
+        MemospritePanelDialog(panel, self).exec()
 
     def _on_interactive_row_double_clicked(self, row: int, _column: int) -> None:
         """双击交互模拟日志行：弹出该行动各段伤害的乘区数值。"""
@@ -3077,6 +3109,9 @@ class BattleSimulatorWindow(QMainWindow):
         if not light:
             # 更新 SP 图标
             self.sp_indicator.set_sp(sim.sp.current)
+
+            # 忆灵面板按钮：只有在场忆灵时可用
+            self.btn_memosprite.setEnabled(self._memosprite_panel_data() is not None)
 
             # 刷新敌方目标按钮文字（击破标记）
             self._update_enemy_targets_display()

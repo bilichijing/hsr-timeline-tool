@@ -317,3 +317,48 @@ class TestSunnyAtCastTime:
         char.energy = 140
         sim.execute_ultra(0, target_id="e1")
         assert calls == ["heal", "heal", "memo_heal", "sunny"]
+
+
+class TestMemospriteLightconeInteraction:
+    """忆灵技与光锥 23042 的相互作用：易伤时序与忆灵面板。"""
+
+    def _sim_with_lc(self):
+        char = _make_hyacine()
+        char.lightcone_id = "23042"
+        char.lightcone_rank = 1
+        char.lightcone_params = [0.18, 0.01, 0.0, 0.18, 2, 2.5]
+        sim = _make_sim(char)
+        module = _module(sim)
+        module._summon_memosprite(sim, char)
+        module.cumulative_healing = 1000.0
+        return sim, char, module
+
+    def test_memo_skill_gets_vulnerability(self):
+        """忆灵技【施放时】就施加光锥易伤：本体与附加伤害都吃到。"""
+        sim, char, module = self._sim_with_lc()
+        lc = sim.lightcone_modules["hyacine"]
+        lc.consumed_total = 100.0          # 模拟此前施放技能消耗的生命值
+        module.memo_dmg_bonus = 0.4
+        module._execute_memo_skill(sim, char)
+        log = next(l for l in sim.logs if l.action_type == "memo_skill")
+        assert len(log.damage_records) == 2
+        for record in log.damage_records:
+            assert record.breakdown.vuln_zone == pytest.approx(1.18)
+        # 光锥附加伤害按忆灵面板结算：增伤区包含忆灵天赋增伤
+        extra = log.damage_records[-1]
+        base_dmg_bonus = char.final_stats().dmg_bonus
+        assert extra.breakdown.dmg_zone == pytest.approx(1 + base_dmg_bonus + 0.4)
+
+    def test_memosprite_panel(self):
+        """忆灵面板：未召唤返回 None，召唤后带生命 / 增伤 / 忆灵技基础值。"""
+        char = _make_hyacine()
+        sim = _make_sim(char)
+        module = _module(sim)
+        assert module.memosprite_panel(sim) is None
+        module._summon_memosprite(sim, char)
+        module.cumulative_healing = 500.0
+        panel = module.memosprite_panel(sim)
+        assert panel is not None
+        assert panel["name"] == "小伊卡"
+        assert panel["max_hp"] == pytest.approx(module.memosprite_max_hp)
+        assert panel["skill_base"] == pytest.approx(500.0 * 0.10)

@@ -278,10 +278,12 @@ class TestRainbowSky:
         consumed = before_owner * 0.01 + before_ally * 0.01
         assert module.consumed_total == pytest.approx(consumed)
         enemy_hp_before = sim.enemies[0].current_hp
+        # 忆灵技"施放时"先施加易伤（本体 / 触发的追击 / 附加伤害都能吃到）
+        module.on_memo_skill_cast(sim, owner)
+        assert sim.enemies[0].vulnerability == pytest.approx(0.18)
         module.on_memo_skill_end(sim, owner)
         assert sim.enemies[0].current_hp < enemy_hp_before
         assert module.consumed_total == 0
-        assert sim.enemies[0].vulnerability == pytest.approx(0.18)
 
     def test_extra_damage_written_to_memo_log(self):
         """光锥附加伤害计入忆灵技日志（伤害明细里能看到这一段）。"""

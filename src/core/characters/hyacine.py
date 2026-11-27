@@ -18,6 +18,7 @@ from .base import CharacterModule, module_params
 if TYPE_CHECKING:
     from ..simulator import ActionLog, BattleSimulator, CharacterUnit, EnemyState, PlayerAction
     from ..skill import Skill
+    from ..stats import FinalStats
 
 SKILL_NORMAL = "140901"
 SKILL_SKILL = "140902"
@@ -275,8 +276,14 @@ class HyacineModule(CharacterModule):
         )
         log.actor_id = f"{char.unit_id}_memo"
         log.actor_name = "小伊卡"
-        stats = char.final_stats()
-        stats.dmg_bonus += self.memo_dmg_bonus
+        # 忆灵技"施放时"先通知光锥（如 23042 的敌方易伤），
+        # 使本体伤害、它触发的追击、以及附加伤害都能吃到该易伤
+        lc_module = sim.lightcone_modules.get(char.unit_id)
+        if lc_module is not None:
+            sim._dispatch_lightcone_hook(
+                lc_module, "on_memo_skill_cast", sim, char, log
+            )
+        stats = self.memosprite_stats(sim) or char.final_stats()
         effect = SkillEffect(
             damage_type=DamageType.NORMAL,
             multiplier=1.0,
@@ -304,6 +311,63 @@ class HyacineModule(CharacterModule):
         # 忆灵技行动后再次判定自动治疗
         self._check_auto_heal(sim)
         self._update_hp_snapshot(sim)
+
+    def memosprite_stats(self, sim: BattleSimulator) -> FinalStats | None:
+        """小伊卡的伤害面板快照（忆灵技本体与光锥"忆灵附加伤害"共用）。
+
+        忆灵伤害 = 忆灵技基础值 × 各乘区；面板继承风堇（暴击率 / 暴击伤害 /
+        增伤 / 抗性穿透），并叠加天赋层数提供的增伤（`memo_dmg_bonus`）；
+        生命上限取小伊卡自身生命上限。小伊卡不在场时返回 None。
+        """
+        if not self.memosprite_alive:
+            return None
+        char = next((c for c in sim.characters if c.unit_id == self.unit_id), None)
+        if char is None:
+            return None
+        stats = char.final_stats()
+        stats.hp = self.memosprite_max_hp
+        stats.dmg_bonus += self.memo_dmg_bonus
+        return stats
+
+    def memosprite_panel(self, sim: BattleSimulator) -> dict[str, float | str | bool] | None:
+        """忆灵（小伊卡）面板数据（UI「忆灵面板」展示用）。
+
+        返回 None 表示当前没有在场的忆灵（未召唤或已离场）。
+        """
+        if not self.memosprite_alive:
+            return None
+        char = next((c for c in sim.characters if c.unit_id == self.unit_id), None)
+        if char is None:
+            return None
+        stats = self.memosprite_stats(sim)
+        if stats is None:
+            return None
+        params = _memo_level_params(char.memosprite_raw, MEMO_SKILL, char.memo_skill_level)
+        ratio = _p(params, 1, 0.10)
+        talent = self._talent_params()
+        return {
+            "name": "小伊卡",
+            "element": "风",
+            "owner": char.name,
+            "alive": True,
+            "max_hp": self.memosprite_max_hp,
+            "hp": self.memosprite_hp,
+            "speed": 0.0,
+            "crit_rate": stats.crit_rate,
+            "crit_dmg": stats.crit_dmg,
+            "dmg_bonus": stats.dmg_bonus,
+            "res_pen": stats.res_pen,
+            "memo_dmg_bonus": self.memo_dmg_bonus,
+            "memo_bonus_stacks": self.memo_bonus_stacks,
+            "memo_bonus_turns": self.memo_bonus_turns,
+            "sunny_turns": self.sunny_turns,
+            "sunny_limit": self.sunny_limit,
+            "cumulative_healing": self.cumulative_healing,
+            "skill_ratio": ratio,
+            "skill_base": self.cumulative_healing * ratio,
+            "talent_ratio": _p(talent, 3, 0.40) if talent else 0.40,
+            "talent_max_stacks": int(_p(talent, 5, 3)) if talent else 3,
+        }
 
     def _check_auto_heal(self, sim: BattleSimulator) -> None:
         if not self.memosprite_alive:

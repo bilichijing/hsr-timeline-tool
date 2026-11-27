@@ -71,6 +71,18 @@ class LightconeModule:
     ) -> None:
         """行动完全结束后。"""
 
+    def on_memo_skill_cast(
+        self,
+        sim: BattleSimulator,
+        owner: CharacterUnit,
+        log: ActionLog | None = None,
+    ) -> None:
+        """装备者的忆灵技"施放时"（伤害结算前）。
+
+        用于施加"施放忆灵技时使敌方受伤提高"这类效果，使忆灵技本体、
+        它触发的追击与后续附加伤害都能吃到。
+        """
+
     def on_memo_skill_end(
         self,
         sim: BattleSimulator,

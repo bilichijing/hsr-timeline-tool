@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 481 个用例：477 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 483 个用例：479 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -56,7 +56,7 @@ python verify_api.py
 - **`src/ui/`** — PySide6 界面：
   - `battle_simulator.py` — 约 4100 行的主窗口（`BattleSimulatorWindow(QMainWindow)`），侧栏 + **7 个 Tab**（配置 / 交互模拟 / 行动日志 / AV 时间轴 / 伤害占比 / 伤害明细 / 汇总）。队伍表 **16 列**（名称 / 光锥 / 遗器 / 星魂 + 12 项属性），双击前三列分别触发三种选择器：名称 → `CharacterPickerDialog`、光锥 → `LightconePickerDialog`、遗器 → `RelicConfigDialog`。真实数据未就绪时回退到 `core.character_factory.make_preset_character()`。队伍配置存 `./cache/team_config.json`（**version 8**，v2~v7 会自动迁移列号；v7 新增 `anim_times`、v8 新增 `auto_advance`）。交互模拟页顶部有「技能动画时间（秒）」：**「统一设置」输入框 +「全部设为该值」按钮**（`_apply_global_anim_time()` 一键统一 6 类，之后仍可逐类调整）+ 6 个 `self.anim_time_spins` 数值框，改动立即作用于运行中的模拟并写回缓存。操作区有 **「自动推进」复选框 `self.auto_advance_check`**：开启后动画链播完自动轮转（`_maybe_auto_advance()`，自动单位连续行动，只在角色回合停下），空格不再手动推进、仅在动画中用于跳过。交互页的日志表格 `interactive_log_table` 与「伤害明细」页 `detail_table` **双击任意行**都会打开 `DamageBreakdownDialog` 查看该行各段伤害的乘区（交互页用 `_interactive_log_rows` 做 行→日志 映射，回溯后的灰显旧记录也支持）。
   - `theme.py` — 深色 QSS（`DARK_STYLE`）与颜色常量（`Colors`、`ELEMENT_COLORS`、`PATH_COLORS`），样式集中于此，不在控件里硬编码。
-  - `widgets/` — 复用控件：`character_picker`（真实角色选择器，含图标下载）、`lightcone_picker`（光锥选择器 + 叠影 1~5）、`relic_picker`（遗器套装选择器）、`relic_config`（6 部位遗器配置：套装 / 主词条 / 副词条）、`timeline_gantt`（甘特图）、`damage_pie`、`damage_breakdown`（伤害乘区展开弹窗，双击伤害明细行打开）、`sp_indicator`、`energy_orb`、`enemy_target`。
+  - `widgets/` — 复用控件：`character_picker`（真实角色选择器，含图标下载）、`lightcone_picker`（光锥选择器 + 叠影 1~5）、`relic_picker`（遗器套装选择器）、`relic_config`（6 部位遗器配置：套装 / 主词条 / 副词条）、`timeline_gantt`（甘特图）、`damage_pie`、`damage_breakdown`（伤害乘区展开弹窗，双击伤害明细行打开）、`memosprite_panel`（忆灵面板弹窗：小伊卡生命 / 增伤 / 暴击 / 忆灵技基础值，交互页「忆灵面板」按钮打开）、`sp_indicator`、`energy_orb`、`enemy_target`。
   - **面板计算只有一个入口** `BattleSimulatorWindow._apply_row_panel(row)`：角色详情加载完成、选光锥、配遗器、freesr 导入都调它（内部 `compute_panel_breakdown()` → `apply_lightcone_panel_bonus()` → `apply_relic_set_panel_bonus()`），改动面板逻辑不要另写分支。
 
 - **`tests/`** — pytest（扁平结构 `tests/test_*.py`）；`conftest.py` 提供 `tests/fixtures/*.json`（角色 / 光锥 / 遗器列表与详情、怪物列表）作为 fixtures。
@@ -90,7 +90,7 @@ python verify_api.py
 | `on_countdown` | 行动条倒计时（如无量忿怒结界解除） |
 | `on_enemy_act` / `on_enemy_dead` | 敌方行动计时 / 敌人死亡清理引用 |
 | `on_incoming_damage` / `on_damage_taken` | 我方受击减免 / 受击后（千锻魂、星魂） |
-| `on_heal`（仅遗器）、`on_memo_skill_end`（仅光锥，`(sim, owner, log)` 带忆灵技日志）、`enemy_buffs`、`skill_deny_reason` | 治疗结算 / 忆灵技结算（附加伤害写入该日志）/ 敌方 debuff 展示 / 战技被拒原因 |
+| `on_heal`（仅遗器）、`on_memo_skill_cast`（仅光锥，忆灵技施放时·伤害结算前）、`on_memo_skill_end`（仅光锥，`(sim, owner, log)` 带忆灵技日志）、`enemy_buffs`、`skill_deny_reason` | 治疗结算 / 忆灵技"施放时"效果（如 23042 易伤，本体与后续伤害都能吃到）/ 忆灵技结算（附加伤害写入该日志）/ 敌方 debuff 展示 / 战技被拒原因 |
 
 **行动令牌**：`sim.action_token` 每次技能施放（`_resolve_skill`）递增；一次行动的主伤害与追击链共享同一令牌，模块可用 `sim.begin_new_action()` 主动开启新行动（不死途终结技追击链 / 天赋追击、千冶追加战技、风堇忆灵技）。`on_attack_hit` 分发时传入**冻结令牌**（`hit_token` / `sim.frozen_action_token`）——按"行动"去重必须用它，读 `sim.action_token` 会在连锁（T→T+1→T+2）时误判。
 
