@@ -144,3 +144,66 @@ class TestRecordBreakdown:
         assert break_records[0].breakdown is not None
         assert break_records[0].breakdown.final == pytest.approx(break_records[0].value)
         assert break_records[0].breakdown.notes["element_multiplier"] == pytest.approx(2.0)
+
+
+class TestBaseValueComposition:
+    """基础值拆分为「面板数值 × 技能倍率」（UI 分开显示）。"""
+
+    def _sim(self):
+        char = make_preset_character("c1", "甲", "Knight", "Fire", spd=100, hp=12000)
+        enemy = EnemyState(
+            unit_id="e1", name="木桩", max_hp=1_000_000, current_hp=1_000_000,
+            max_toughness=300, current_toughness=300,
+            weakness_elements=["Fire"], speed=0,
+        )
+        sim = BattleSimulator(characters=[char], enemies=[enemy], max_av=300)
+        sim.setup()
+        return sim, char, enemy
+
+    def _record(self, sim, char, enemy, effect, skill_type=SkillType.NORMAL):
+        log = sim.make_follow_up_log(char, enemy, notes="测试")
+        sim.deal_damage(char, enemy, effect, skill_type=skill_type, log=log)
+        return log.damage_records[-1]
+
+    def test_attack_scaling(self):
+        from src.core.damage import DamageType as DT
+        from src.core.skill import SkillEffect
+
+        sim, char, enemy = self._sim()
+        rec = self._record(sim, char, enemy, SkillEffect(
+            damage_type=DT.NORMAL, multiplier=2.0, toughness_damage=0, element="Fire",
+        ))
+        b = rec.breakdown
+        assert b.base_stat_label == "攻击力"
+        assert b.base_stat_value == pytest.approx(char.final_stats().atk)
+        assert b.base_multiplier == pytest.approx(2.0)
+        assert b.base_value == pytest.approx(b.base_stat_value * b.base_multiplier)
+
+    def test_hp_scaling(self):
+        from src.core.damage import DamageType as DT
+        from src.core.skill import SkillEffect
+
+        sim, char, enemy = self._sim()
+        rec = self._record(sim, char, enemy, SkillEffect(
+            damage_type=DT.NORMAL, multiplier=0.3, base_stat="hp",
+            toughness_damage=0, element="Fire",
+        ))
+        b = rec.breakdown
+        assert b.base_stat_label == "生命上限"
+        assert b.base_stat_value == pytest.approx(char.final_stats().hp)
+        assert b.base_value == pytest.approx(b.base_stat_value * 0.3)
+
+    def test_fixed_base_value(self):
+        from src.core.damage import DamageType as DT
+        from src.core.skill import SkillEffect
+
+        sim, char, enemy = self._sim()
+        rec = self._record(sim, char, enemy, SkillEffect(
+            damage_type=DT.NORMAL, multiplier=1.0, fixed_base_value=500.0,
+            toughness_damage=0, element="Fire",
+        ))
+        b = rec.breakdown
+        assert b.base_stat_label == "固定值"
+        assert b.base_stat_value == pytest.approx(500.0)
+        assert b.base_multiplier == pytest.approx(1.0)
+        assert b.base_value == pytest.approx(500.0)

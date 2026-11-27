@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 475 个用例：471 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 478 个用例：474 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测

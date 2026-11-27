@@ -1203,13 +1203,26 @@ class BattleSimulator:
         is_weakness = element in target.weakness_elements
 
         # 基础值 = 攻击力 × 倍率（或生命/防御/固定值）
+        # 同时记录构成，供「伤害明细」把"面板数值"与"倍率"拆开显示
         if effect.fixed_base_value is not None:
+            base_stat_label = "固定值"
+            base_stat_value = effect.fixed_base_value
+            base_multiplier = 1.0
             base_value = effect.fixed_base_value
         elif effect.base_stat == "hp":
+            base_stat_label = "生命上限"
+            base_stat_value = stats.hp
+            base_multiplier = effect.multiplier
             base_value = stats.hp * effect.multiplier
         elif effect.base_stat == "def":
+            base_stat_label = "防御力"
+            base_stat_value = stats.defense
+            base_multiplier = effect.multiplier
             base_value = stats.defense * effect.multiplier
         else:
+            base_stat_label = "攻击力"
+            base_stat_value = stats.atk
+            base_multiplier = effect.multiplier
             base_value = stats.atk * effect.multiplier
 
         # 防御上下文（减防来自角色模块写入的 target.def_reduce）
@@ -1257,6 +1270,10 @@ class BattleSimulator:
             actual_toughness_reduced=effect.toughness_damage,
         )
         breakdown = damage_breakdown(ctx)
+        # 基础值构成：面板数值（攻击力/生命上限/防御力）× 倍率，拆开展示用
+        breakdown.base_stat_label = base_stat_label
+        breakdown.base_stat_value = base_stat_value
+        breakdown.base_multiplier = base_multiplier
         return breakdown.final, breakdown
 
     def _calc_break_damage(

@@ -260,6 +260,10 @@ class DamageBreakdown:
     element: str
     base_value: float                 # 基础值（攻击力/生命上限 × 倍率，或固定值）
     special_multiplier: float = 1.0   # 特殊独立乘区
+    # 基础值的构成（拆分显示用）：面板数值 × 技能倍率（固定值时不乘）
+    base_stat_label: str = ""         # "攻击力" / "生命上限" / "防御力" / "固定值"
+    base_stat_value: float = 0.0      # 面板数值（攻击力 / 生命上限 / 防御力）
+    base_multiplier: float = 1.0      # 技能倍率
     dmg_zone: float = 1.0             # 增伤区 = 1 + 增伤（面板 + 技能/属性额外）
     vuln_zone: float = 1.0            # 易伤区 = 1 + 易伤
     weak_zone: float = 1.0            # 虚弱区 = 1 - 虚弱

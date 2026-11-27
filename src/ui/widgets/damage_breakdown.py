@@ -59,7 +59,22 @@ def _fmt(value: float) -> str:
 def breakdown_rows(b: DamageBreakdown) -> list[tuple[str, str, str]]:
     """把一段伤害的各乘区整理成 (名称, 数值, 说明) 行。"""
     rows: list[tuple[str, str, str]] = []
-    rows.append(("基础值", _fmt(b.base_value), "攻击力 / 生命上限 / 防御力 × 倍率，或固定值"))
+
+    # 基础值构成：面板数值（攻击力 / 生命上限 / 防御力）× 技能倍率，拆开显示
+    if b.base_stat_label and b.damage_type != DamageType.BREAK \
+            and b.damage_type != DamageType.SUPER_BREAK:
+        if b.base_stat_label == "固定值":
+            rows.append(("固定值", _fmt(b.base_stat_value), "技能固定基础值（不乘倍率）"))
+        else:
+            rows.append((b.base_stat_label, _fmt(b.base_stat_value),
+                         "面板数值（含战斗中 buff）"))
+            rows.append(("技能倍率", f"×{b.base_multiplier:.2f}",
+                         f"{b.base_stat_label} × 倍率 = 基础值"))
+            rows.append(("基础值", _fmt(b.base_value),
+                         f"{b.base_stat_label} {_fmt(b.base_stat_value)} × "
+                         f"{b.base_multiplier:.2f}"))
+    else:
+        rows.append(("基础值", _fmt(b.base_value), "攻击力 / 生命上限 / 防御力 × 倍率，或固定值"))
 
     if b.damage_type == DamageType.TRUE:
         rows.append(("真实伤害", "—", "无视防御 / 抗性 / 增伤 / 暴击，只取基础值"))
