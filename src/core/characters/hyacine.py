@@ -1,4 +1,4 @@
-"""风堇（Hyacine, char_id=1409）技能模块：记忆 / 风 / 治疗。
+﻿"""风堇（Hyacine, char_id=1409）技能模块：记忆 / 风 / 治疗。
 
 当前为风堇专用轻量忆灵模型：小伊卡不进入行动队列，仅作为模块状态。
 治疗乘区：实际治疗 = 基础治疗 × (1 + outgoing_heal + incoming_heal)，
@@ -41,6 +41,7 @@ SUNNY_HP_PCT_ID = "hyacine_sunny_hp_pct"
 SUNNY_HP_FLAT_ID = "hyacine_sunny_hp_flat"
 TECH_HP_PCT_ID = "hyacine_tech_hp_pct"
 TECH_HP_FLAT_ID = "hyacine_tech_hp_flat"
+TRACE_CRIT_BUFF_ID = "hyacine_trace_cloud_crit"
 
 
 def _memo_level_params(raw: dict, skill_id: str, level: int) -> list[float]:
@@ -74,6 +75,10 @@ class HyacineModule(CharacterModule):
     memo_bonus_stacks: int = 0
     memo_bonus_turns: int = 0
     talent_params_cache: list[float] = []
+    # 额外能力【阴云莞尔】：暴击率提高 / 低血量目标治疗加成
+    trace_crit_rate: float = 0.0
+    trace_heal_hp_ratio: float = 0.0
+    trace_heal_bonus: float = 0.0
     # 自动治疗判定快照
     _hp_snapshot: dict[str, float] = {}
 
@@ -114,7 +119,46 @@ class HyacineModule(CharacterModule):
                 self._heal_ally(sim, char, ally, char.final_stats().hp * heal_pct + heal_flat)
             self._apply_tech_hp_buffs(sim, char, max_pct, turns)
             self.tech_turns = turns
+        self._read_cloud_trace(sim, char)
         self._update_hp_snapshot(sim)
+
+    def _read_cloud_trace(self, sim: BattleSimulator, char: CharacterUnit) -> None:
+        """额外能力【阴云莞尔】：风堇与小伊卡暴击率提高 #1（100%）；
+
+        为当前生命值 ≤ 自身生命上限 #2（50%）的我方目标提供治疗时，
+        治疗量提高 #3（25%）。
+        小伊卡的暴击率继承自风堇面板，因此只给风堇挂暴击率 buff 即可。
+        """
+        self.trace_crit_rate = 0.0
+        self.trace_heal_hp_ratio = 0.0
+        self.trace_heal_bonus = 0.0
+        for group in char.skill_trees_raw.values():
+            if not isinstance(group, dict):
+                continue
+            for point in group.values():
+                if not isinstance(point, dict) or point.get("point_type") != 3:
+                    continue
+                if point.get("point_name") != "阴云莞尔":
+                    continue
+                params = point.get("param_list") or []
+                if len(params) >= 1:
+                    self.trace_crit_rate = float(params[0])
+                if len(params) >= 2:
+                    self.trace_heal_hp_ratio = float(params[1])
+                if len(params) >= 3:
+                    self.trace_heal_bonus = float(params[2])
+                break
+        if self.trace_crit_rate > 0:
+            char.buff_mgr.add(Buff(
+                id=TRACE_CRIT_BUFF_ID,
+                name="阴云莞尔·暴击率",
+                stat="crit_rate",
+                value=self.trace_crit_rate,
+                duration_type=BuffDuration.PERMANENT,
+                duration_count=-1,
+                source_unit=char.unit_id,
+                stack_rule=StackRule.NO_STACK_SAME_NAME,
+            ))
 
     # ── 回合/行动判定 ─────────────────────────────────
     def on_turn_start(self, sim: BattleSimulator, char: CharacterUnit) -> None:
@@ -216,6 +260,13 @@ class HyacineModule(CharacterModule):
         *,
         source: str = "hyacine",
     ) -> None:
+        # 阴云莞尔：治疗生命值 ≤ 上限 #2 的目标时治疗量提高 #3
+        if (
+            self.trace_heal_bonus > 0
+            and self.trace_heal_hp_ratio > 0
+            and target.current_hp <= target.final_stats().hp * self.trace_heal_hp_ratio
+        ):
+            amount *= 1.0 + self.trace_heal_bonus
         actual, raw = sim.heal(healer, target, amount, source=source)
         self._record_healing(raw)
 
@@ -353,7 +404,7 @@ class HyacineModule(CharacterModule):
             "max_hp": self.memosprite_max_hp,
             "hp": self.memosprite_hp,
             "speed": 0.0,
-            "crit_rate": stats.crit_rate,
+            "crit_rate": min(stats.crit_rate, 1.0),   # 面板显示上限 100%
             "crit_dmg": stats.crit_dmg,
             "dmg_bonus": stats.dmg_bonus,
             "res_pen": stats.res_pen,

@@ -362,3 +362,45 @@ class TestMemospriteLightconeInteraction:
         assert panel["name"] == "小伊卡"
         assert panel["max_hp"] == pytest.approx(module.memosprite_max_hp)
         assert panel["skill_base"] == pytest.approx(500.0 * 0.10)
+
+
+class TestCloudTrace:
+    """额外能力【阴云莞尔】：风堇与小伊卡暴击率 +100%，低血治疗 +25%。"""
+
+    def _make_with_trace(self) -> CharacterUnit:
+        char = _make_hyacine()
+        char.skill_trees_raw = {
+            "group": {
+                "point": {
+                    "point_type": 3,
+                    "point_name": "阴云莞尔",
+                    "param_list": [1, 0.5, 0.25],
+                },
+            },
+        }
+        return char
+
+    def test_crit_rate_applies_to_owner_and_memosprite(self):
+        char = self._make_with_trace()
+        sim = _make_sim(char)
+        module = _module(sim)
+        assert char.final_stats().crit_rate == pytest.approx(0.0 + 1.0)
+        module._summon_memosprite(sim, char)
+        stats = module.memosprite_stats(sim)
+        assert stats is not None
+        assert stats.crit_rate == pytest.approx(1.0)
+        assert module.memosprite_panel(sim)["crit_rate"] == pytest.approx(1.0)
+
+    def test_low_hp_heal_bonus(self):
+        char = self._make_with_trace()
+        sim = _make_sim(char)
+        module = _module(sim)
+        max_hp = char.final_stats().hp
+        char.current_hp = max_hp * 0.4        # ≤ 50% → 治疗 ×1.25
+        before = char.current_hp
+        module._heal_ally(sim, char, char, 100.0)
+        assert char.current_hp - before == pytest.approx(125.0)
+        char.current_hp = max_hp * 0.8        # > 50% → 无加成
+        before = char.current_hp
+        module._heal_ally(sim, char, char, 100.0)
+        assert char.current_hp - before == pytest.approx(100.0)

@@ -197,7 +197,7 @@ python -m pytest tests/test_av_system.py                # 单个文件
 python -m pytest tests/test_av_system.py -k next_actor  # 单个用例
 ```
 
-- 当前共 **483 个用例**（24 个测试文件），覆盖 AV 系统、属性、Buff、技能解析、伤害（含各乘区明细）、模拟器、星魂、freesr、技能动画链（含追击 / 忆灵段与终结技排队播放）、角色 / 光锥 / 遗器模块与多敌人场景。
+- 当前共 **485 个用例**（24 个测试文件），覆盖 AV 系统、属性、Buff、技能解析、伤害（含各乘区明细）、模拟器、星魂、freesr、技能动画链（含追击 / 忆灵段与终结技排队播放）、角色 / 光锥 / 遗器模块与多敌人场景。
 - 测试使用 [`tests/fixtures/`](tests/fixtures/) 中的 nanoka 原始 JSON 样本，**不打真实网络**。
 - ⚠️ [`tests/test_freesr.py`](tests/test_freesr.py) 直接读取仓库根目录的 `freesr-data.json`，并断言其中不死途（1504）的星魂 / 能量 / 遗器数值。若替换了该文件（换了角色或配装），其中 4 个用例会因数据不匹配而失败，需要同步更新期望值。
 
