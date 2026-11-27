@@ -460,3 +460,24 @@ class TestStormTrace:
         before_slow = slow.current_hp
         slow_module._heal_ally(slow_sim, slow, slow, 100.0)
         assert slow.current_hp - before_slow == pytest.approx(100.0)
+
+    def test_storm_hp_buff_only_on_hyacine(self):
+        """暴风停歇的生命上限加成只作用于风堇自己（小伊卡按 50% 继承）。"""
+        char = self._make_with_trace(160)
+        ally = CharacterUnit(unit_id="ally", name="队友", path="Rogue", element="Thunder", level=80)
+        ally.base_stats = BaseStats(hp_base=5000, spd_base=90, energy_max=100)
+        ally.bonus_stats = StatBonus()
+        enemy = EnemyState(
+            unit_id="e1", name="木桩", max_hp=100000, current_hp=100000,
+            max_toughness=100, current_toughness=100, weakness_elements=["Wind"], speed=0,
+        )
+        sim = BattleSimulator(characters=[char, ally], enemies=[enemy])
+        sim.setup()
+        ally_hp_buffs = [b for b in ally.buff_mgr.buffs if "暴风停歇" in b.name]
+        assert not ally_hp_buffs
+        owner_buffs = [b for b in char.buff_mgr.buffs if "暴风停歇" in b.name]
+        assert len(owner_buffs) == 1
+        assert char.final_stats().hp == pytest.approx(10000 * 1.4)
+        # 队友只吃秘技的 +20%（5000×1.2），没有暴风停歇加成
+        assert ally.final_stats().hp == pytest.approx(5000 * 1.2)
+        assert [b for b in ally.buff_mgr.buffs if "暴风停歇" not in b.name]

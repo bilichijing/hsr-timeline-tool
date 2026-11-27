@@ -220,6 +220,7 @@ class HyacineModule(CharacterModule):
         if active == self.storm_active:
             return
         self.storm_active = active
+        # 只作用于风堇自己（小伊卡生命上限按风堇的 50% 继承，因此自动同步）
         self._apply_max_hp_delta(
             sim, char,
             pct=self.trace_storm_hp_pct if active else 0.0,
@@ -228,6 +229,8 @@ class HyacineModule(CharacterModule):
             flat_id=STORM_HP_FLAT_ID,
             turns=0,
             removing=not active,
+            targets=[char],
+            name="生命上限提高（暴风停歇）",
         )
 
     # ── 回合/行动判定 ─────────────────────────────────
@@ -540,6 +543,7 @@ class HyacineModule(CharacterModule):
             pct_id=SUNNY_HP_PCT_ID,
             flat_id=SUNNY_HP_FLAT_ID,
             turns=self.sunny_turns,
+            name="生命上限提高（雨过天晴）",
         )
 
     def _apply_tech_hp_buffs(self, sim: BattleSimulator, char: CharacterUnit, pct: float, turns: int) -> None:
@@ -547,6 +551,7 @@ class HyacineModule(CharacterModule):
             sim, char,
             pct=pct, flat=0.0,
             pct_id=TECH_HP_PCT_ID, flat_id=TECH_HP_FLAT_ID, turns=turns,
+            name="生命上限提高（秘技）",
         )
 
     def _remove_tech_hp_buffs(self, sim: BattleSimulator) -> None:
@@ -580,15 +585,19 @@ class HyacineModule(CharacterModule):
         flat_id: str,
         turns: int,
         removing: bool = False,
+        targets: list[CharacterUnit] | None = None,
+        name: str = "生命上限提高",
     ) -> None:
+        """给目标（默认我方全体）挂/撤生命上限 buff，并保持当前生命比例。"""
         if owner is None:
             return
+        allies = list(targets) if targets is not None else list(sim.characters)
         # 先记录旧 max 与旧血量比例，再移除旧 buff，保证生命上限变化时血量比例不变
         old_ratios = {
             ally.unit_id: (ally.current_hp / ally.final_stats().hp if ally.final_stats().hp > 0 else 1.0)
-            for ally in sim.characters
+            for ally in allies
         }
-        for ally in sim.characters:
+        for ally in allies:
             ally.buff_mgr.remove(pct_id)
             ally.buff_mgr.remove(flat_id)
         old_memo_ratio = (
@@ -596,25 +605,29 @@ class HyacineModule(CharacterModule):
             if self.memosprite_max_hp > 0 else 1.0
         )
         if pct or flat:
-            for ally in sim.characters:
+            for ally in allies:
                 ratio = old_ratios[ally.unit_id]
-                ally.buff_mgr.add(Buff(
-                    id=pct_id, name="生命上限提高", stat="hp_pct", value=pct,
-                    duration_type=BuffDuration.PERMANENT,
-                    duration_count=-1, source_unit=owner.unit_id,
-                    stack_rule=StackRule.NO_STACK_SAME_NAME,
-                ))
-                ally.buff_mgr.add(Buff(
-                    id=flat_id, name="生命上限提高", stat="hp_flat", value=flat,
-                    duration_type=BuffDuration.PERMANENT,
-                    duration_count=-1, source_unit=owner.unit_id,
-                    stack_rule=StackRule.NO_STACK_SAME_NAME,
-                ))
+                # 只挂非零项：避免面板出现"生命上限提高 0"这类无效条目
+                if pct:
+                    ally.buff_mgr.add(Buff(
+                        id=pct_id, name=name, stat="hp_pct", value=pct,
+                        duration_type=BuffDuration.PERMANENT,
+                        duration_count=-1, source_unit=owner.unit_id,
+                        stack_rule=StackRule.NO_STACK_SAME_NAME,
+                    ))
+                if flat:
+                    ally.buff_mgr.add(Buff(
+                        id=flat_id, name=f"{name}（固定值）", stat="hp_flat",
+                        value=flat,
+                        duration_type=BuffDuration.PERMANENT,
+                        duration_count=-1, source_unit=owner.unit_id,
+                        stack_rule=StackRule.NO_STACK_SAME_NAME,
+                    ))
                 new_max = ally.final_stats().hp
                 ally.current_hp = new_max * ratio
         else:
             # 移除生命上限 buff：同样保持剩余生命比例
-            for ally in sim.characters:
+            for ally in allies:
                 new_max = ally.final_stats().hp
                 ally.current_hp = new_max * old_ratios[ally.unit_id]
         # 小伊卡生命上限跟随风堇最终生命上限
