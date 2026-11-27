@@ -9,6 +9,7 @@ from src.core.character_factory import (
     extract_trace_bonuses,
 )
 from src.core.skill import SkillType
+from src.core.stats import StatBonus
 
 # 不死途 1504 真实 80 级数据（nanoka stats["6"]）
 ASHVEIL_STATS80 = {
@@ -157,6 +158,23 @@ class TestBuildCharacterUnit:
         assert normal.params[0] == pytest.approx(0.6)          # 基础 1 + 1 → L2
         assert skill.params[0] == pytest.approx(1.0 + 2 / 9)   # 基础 1 + 2 → L3
         assert ultra.params[0] == pytest.approx(2 + 2 * 2 / 9)  # 基础 1 + 2 → L3
+
+    def test_memo_skill_level_eidolon_bonus(self):
+        """E3「忆灵技等级+1」叠加到 memo_skill_level（上限 10 级）。"""
+        ranks = {
+            "3": {
+                "id": 103, "name": "三魂",
+                "desc": "忆灵技等级+1，最多不超过10级。", "param_list": [],
+            },
+        }
+        char = self._build(rank=3, ranks_raw=ranks, memo_skill_level=5)
+        assert char.memo_skill_level == 6
+        # 回归：星魂等级加成的循环变量曾覆盖 bonus_stats（变成 int，final_stats 崩溃）
+        assert isinstance(char.bonus_stats, StatBonus)
+        assert char.bonus_stats.hp_pct == 0.0
+        assert char.final_stats().hp > 0
+        capped = self._build(rank=3, ranks_raw=ranks, memo_skill_level=10)
+        assert capped.memo_skill_level == 10        # 忆灵技上限 10 级
 
 
 # ── 行迹属性加成 ───────────────────────────────────────────

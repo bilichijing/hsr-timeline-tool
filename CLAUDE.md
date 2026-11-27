@@ -1,4 +1,4 @@
-﻿# CLAUDE.md
+# CLAUDE.md
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
@@ -68,7 +68,7 @@ python verify_api.py
 
 三类模块结构同构：注册表 + `@register` 装饰器 + 事件钩子，模拟器用 `getattr` 分发（未实现的钩子即跳过）。**新角色 / 光锥 / 遗器效果只需新增模块文件，不改模拟器核心。**
 
-- `src/core/characters/` — `CharacterModule`（`CHAR_ID` = nanoka 角色 ID）。已实现：不死途 1504（巡猎/雷）、缇宝 1403（同谐/量子）、千冶•刃 1507（虚无/火）、风堇 1409（记忆/风）。
+- `src/core/characters/` — `CharacterModule`（`CHAR_ID` = nanoka 角色 ID）。已实现：不死途 1504（巡猎/雷）、缇宝 1403（同谐/量子）、千冶•刃 1507（虚无/火）、风堇 1409（记忆/风）；**四者 E1~E6 星魂全部实现**（E3/E5 技能等级由 `eidolon.rank_skill_level_bonuses` 全局处理，含「忆灵技等级+1」→ `MEMO_DNSKILL`；「忆灵天赋等级+1」走 `rank_memo_talent_level_bonus`）。
 - `src/core/lightcones/` — `LightconeModule`。已实现 23056 / 23059 / 23038 / 23042；**第一句常驻加成不在模块里**（走 `freesr.apply_lightcone_panel_bonus` 计入面板绿字，战斗内不重复挂载）。
 - `src/core/relics/` — `RelicSetModule`（`CHAR_ID` = SET_ID）。已实现 110 / 115 / 125 / 132 / 308 / 319 / 320 / 326；实例化时件数 `< 2` 的套装跳过，2 件 / 4 件由模块内部自判。**2 件套的无条件属性（生命上限 / 速度 / 回能 / 风伤 / 追击增伤）计入局外面板**（`freesr.RELIC_SET_PANEL_BONUSES` + `apply_relic_set_panel_bonus`），模块只实现条件 / 阈值效果与 4 件套——**两处不得重复挂载**。
 

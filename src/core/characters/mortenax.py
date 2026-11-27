@@ -20,6 +20,10 @@
 - 【万淬心】：结界期间我方全体增伤；有除千冶外的虚无队友时我方终结技
   增伤，否则千冶自身额外增伤。E4 使万淬心全体增伤额外提高。
 - 致命攻击免死：结界内受致命伤时解除结界并回复 #6 生命（已实现）。
+- E2【心若死灰，而炉火未熄】：我方目标造成的追加攻击伤害提高 #1（75%，
+  全队永久光环）；我方角色施放终结技造成伤害时，其伤害被视为追加攻击
+  （主伤害段额外标注 `secondary_skill_type=FOLLOW_UP`，计入追加攻击增伤）；
+  千冶充能上限降低至 #2（7）。
 
 技能（nanoka ID，参数经 skill.params 读取，#N → params[N-1]）：
 - 150701 普攻「残锋，掠尽」：#1 25% 生命上限
@@ -88,6 +92,11 @@ TRACE_QIANDUAN_NAME = "千锻魂"
 TRACE_QIANDUAN_DAMAGE_REDUCE = 0.5
 TRACE_QIANDUAN_INCOMING_HEAL = 0.5
 
+# E2【心若死灰，而炉火未熄】：我方目标造成的追加攻击伤害提高（全队永久光环）
+E2_FOLLOW_UP_DMG = 0.75
+E2_FOLLOW_UP_BUFF_ID = "mort_e2_follow_up_dmg"
+E2_FOLLOW_UP_BUFF_NAME = "心若死灰，而炉火未熄"
+
 
 @register
 class MortenaxModule(CharacterModule):
@@ -116,6 +125,7 @@ class MortenaxModule(CharacterModule):
     # ── 星魂状态 ─────────────────────────────────────────
     eidolon_rank: int = 0              # 当前星魂等级（0~6）
     charge_limit: int = CHARGE_MAX     # 充能上限（E2 后降低）
+    e2_follow_up_bonus: float = 0.0    # E2：我方追加攻击增伤（全队永久光环）
     e1_res_reduce: float = 0.0         # E1：结界期间敌方全体全属性抗性降低
     e6_enhanced_mult: float = 1.0      # E6：强化终结技倍率系数
     _e1_res_original: dict[str, dict[str, float]] = {}  # E1 抗性原始值（退出结界恢复）
@@ -157,6 +167,13 @@ class MortenaxModule(CharacterModule):
         self.charge_limit = int(self.CHARGE_MAX)
         if self.eidolon_rank >= 2:
             self.charge_limit = int(get_rank_param(char.ranks_raw, 2, 1, self.CHARGE_MAX))
+            # E2：【心若死灰，而炉火未熄】我方目标造成的追加攻击伤害提高 #1
+            self.e2_follow_up_bonus = get_rank_param(
+                char.ranks_raw, 2, 0, E2_FOLLOW_UP_DMG
+            )
+        else:
+            self.e2_follow_up_bonus = 0.0
+        self._apply_e2_follow_up_bonus(sim)
         self.e1_res_reduce = (
             get_rank_param(char.ranks_raw, 1, 0, 0.20)
             if self.eidolon_rank >= 1 else 0.0
@@ -195,6 +212,22 @@ class MortenaxModule(CharacterModule):
             if skill_type == SkillType.ULTRA and SKILL_ULTRA_ENH in char.skills:
                 return char.skills[SKILL_ULTRA_ENH]
         return skill
+
+    def damage_secondary_type(
+        self,
+        sim: BattleSimulator,
+        char: CharacterUnit,
+        skill_type: SkillType,
+    ) -> SkillType | None:
+        """E2：我方角色施放终结技造成伤害时，被视为发动了追加攻击。
+
+        模拟器对**每个角色模块**分发本钩子（`char` 是本次施放者，不限于千冶
+        自己），因此队友终结技的主伤害段也会被标注 `secondary_skill_type=
+        FOLLOW_UP`，并与其他追加攻击一样吃到【心若死灰，而炉火未熄】的增伤。
+        """
+        if self.eidolon_rank < 2 or skill_type != SkillType.ULTRA:
+            return None
+        return SkillType.FOLLOW_UP
 
     def on_skill_cast(
         self,
@@ -472,6 +505,26 @@ class MortenaxModule(CharacterModule):
         if char.energy < target:
             char.energy = target
 
+    def _apply_e2_follow_up_bonus(self, sim: BattleSimulator) -> None:
+        """E2：【心若死灰，而炉火未熄】我方目标造成的追加攻击伤害提高。
+
+        全队永久光环（纯数据 buff，`stat="follow_up_dmg_bonus"`），
+        同名不叠加；无论结界是否展开都常驻，因此不随 `_exit_rage` 移除。
+        """
+        if self.e2_follow_up_bonus <= 0:
+            return
+        for ally in sim.characters:
+            ally.buff_mgr.add(Buff(
+                id=E2_FOLLOW_UP_BUFF_ID,
+                name=E2_FOLLOW_UP_BUFF_NAME,
+                stat="follow_up_dmg_bonus",
+                value=self.e2_follow_up_bonus,
+                duration_type=BuffDuration.PERMANENT,
+                duration_count=-1,
+                source_unit=self.unit_id,
+                stack_rule=StackRule.NO_STACK_SAME_NAME,
+            ))
+
     def _apply_wan_buffs(self, sim: BattleSimulator, char: CharacterUnit) -> None:
         """【万淬心】：结界期间我方全体增伤，并根据队伍命途选择分支。"""
         if not self.wan_enabled:
@@ -655,15 +708,21 @@ class MortenaxModule(CharacterModule):
         skill: Skill,
         log: ActionLog,
     ) -> None:
-        """强化终结技「千冶铸一，万劫烬灭」：全体生命上限伤害（#1）。"""
+        """强化终结技「千冶铸一，万劫烬灭」：全体生命上限伤害（#1）。
+
+        E2 起，终结技伤害"被视为追加攻击"：额外标注 `secondary_skill_type=
+        FOLLOW_UP`，使本段伤害吃到追加攻击增伤（含 E2 自己的全队光环）。
+        """
         if not sim.enemies:
             return
         mult = module_params(skill, 1, 0.0) * self.e6_enhanced_mult
         toughness = self._skill_toughness(skill)
+        secondary = SkillType.FOLLOW_UP if self.eidolon_rank >= 2 else None
         for enemy in sim.enemies:
             self._deal_hit(
                 sim, char, enemy, mult, toughness,
                 SkillType.ULTRA, log, sim.frozen_action_token,
+                secondary_skill_type=secondary,
             )
 
     def _deal_hit(
@@ -676,8 +735,13 @@ class MortenaxModule(CharacterModule):
         skill_type: SkillType,
         log: ActionLog,
         action_token: int,
+        secondary_skill_type: SkillType | None = None,
     ) -> None:
-        """打一段生命上限倍率伤害（target 为 None 时跳过）。"""
+        """打一段生命上限倍率伤害（target 为 None 时跳过）。
+
+        secondary_skill_type: 同时属于的第二种技能类型（如 E2 下终结技伤害
+        被视为追加攻击），透传给 `deal_damage` 参与增伤判定。
+        """
         if target is None or multiplier <= 0:
             return
         effect = SkillEffect(
@@ -690,6 +754,7 @@ class MortenaxModule(CharacterModule):
         sim.deal_damage(
             char, target, effect,
             skill_type=skill_type, log=log, action_token=action_token,
+            secondary_skill_type=secondary_skill_type,
         )
 
     def _skill_toughness(self, skill: Skill) -> float:

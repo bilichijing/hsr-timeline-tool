@@ -964,6 +964,30 @@ class BattleSimulator:
                 return resolved  # 模块替换技能
         return skill
 
+    def _resolve_damage_secondary_type(
+        self,
+        char: CharacterUnit,
+        skill_type: SkillType,
+    ) -> SkillType | None:
+        """主技能伤害段的"额外视为"技能类型：取第一个非 None 的返回值。
+
+        钩子 `damage_secondary_type(sim, char, skill_type)` 由**每个角色模块**
+        实现（默认返回 None），`char` 是本次施放技能的角色。典型用法：
+        千冶 E2「我方角色施放终结技造成伤害时，被视为发动了追加攻击」——
+        返回 FOLLOW_UP，本次终结技的所有主伤害段即计入追加攻击增伤乘区。
+
+        多个模块同时响应时按模块注册顺序（= 队伍顺序）取第一个，语义与
+        `_resolve_skill_override` 一致：先注册的模块优先。
+        """
+        for module in self.char_modules.values():
+            fn = getattr(module, "damage_secondary_type", None)
+            if not callable(fn):
+                continue
+            secondary = fn(self, char, skill_type)
+            if secondary is not None:
+                return secondary
+        return None
+
     def _resolve_skill(
         self,
         char: CharacterUnit,
@@ -1047,6 +1071,10 @@ class BattleSimulator:
         if recover:
             self.defer_energy(char, recover, log=log)
 
+        # 主伤害段的"额外视为"技能类型（如千冶 E2：我方终结技伤害视为追加攻击）：
+        # 在伤害结算前分发，本次技能的所有主伤害段共用同一结果
+        secondary_type = self._resolve_damage_secondary_type(char, skill.skill_type)
+
         # 计算伤害
         if target:
             # 冻结本次行动的分发令牌：模块在 on_attack_hit 内 begin_new_action()
@@ -1061,7 +1089,7 @@ class BattleSimulator:
                     char, skill.skill_type, target, log, hit_token
                 )
                 damage, breakdown = self._calc_skill_damage(
-                    char, effect, target, None, skill.skill_type
+                    char, effect, target, None, skill.skill_type, secondary_type
                 )
                 log.damages.append(damage)
                 log.total_damage += damage
@@ -1072,6 +1100,7 @@ class BattleSimulator:
                         damage_type=effect.damage_type,
                         element=effect.element or char.element,
                         target_id=target.unit_id,
+                        secondary_skill_type=secondary_type,
                         breakdown=breakdown,
                     )
                 )
@@ -1099,6 +1128,7 @@ class BattleSimulator:
                                 damage_type=DamageType.BREAK,
                                 element=char.element,
                                 target_id=target.unit_id,
+                                secondary_skill_type=secondary_type,
                                 breakdown=break_breakdown,
                             )
                         )
@@ -1196,8 +1226,15 @@ class BattleSimulator:
         target: EnemyState,
         stats: FinalStats | None = None,
         skill_type: SkillType | None = None,
+        secondary_skill_type: SkillType | None = None,
     ) -> tuple[float, DamageBreakdown]:
         """计算技能单段伤害。stats 为属性快照（None 用当前面板）。
+
+        Args:
+            skill_type: 本次伤害的技能类型（决定是否计入追加攻击增伤）
+            secondary_skill_type: 同时属于的第二种技能类型（如千冶 E2 下
+                终结技伤害被视为追加攻击）：为 FOLLOW_UP 时与技能类型为
+                FOLLOW_UP 等效，同样计入追加攻击增伤 / 追加暴伤
 
         Returns: (伤害, 各乘区数值)
         """
@@ -1241,9 +1278,14 @@ class BattleSimulator:
         damage_reductions: list[float] = []
         # 此处可从 target.buff_mgr 提取减伤 buff
 
-        # 分属性增伤 + 追加攻击增伤（遗器套装等）
+        # 分属性增伤 + 追加攻击增伤（遗器套装 / 星魂"视为追加攻击"等）。
+        # 主类型为追加攻击，或额外视为追加攻击（secondary）时都计入。
+        is_follow_up = (
+            skill_type == SkillType.FOLLOW_UP
+            or secondary_skill_type == SkillType.FOLLOW_UP
+        )
         extra_dmg_bonus = stats.elemental_dmg_bonus.get(element, 0.0)
-        if skill_type == SkillType.FOLLOW_UP:
+        if is_follow_up:
             extra_dmg_bonus += stats.follow_up_dmg_bonus
 
         ctx = DamageContext(
@@ -1268,7 +1310,7 @@ class BattleSimulator:
             crit_dmg=stats.crit_dmg
             + target.crit_dmg_taken
             + target.crit_dmg_taken_by_unit.get(char.unit_id, 0.0)
-            + (stats.follow_up_crit_dmg_bonus if skill_type == SkillType.FOLLOW_UP else 0.0),
+            + (stats.follow_up_crit_dmg_bonus if is_follow_up else 0.0),
             break_effect=stats.break_effect,
             toughness_max=target.max_toughness,
             actual_toughness_reduced=effect.toughness_damage,
@@ -1467,7 +1509,8 @@ class BattleSimulator:
             effect: 伤害效果段（倍率/削韧/属性）
             skill_type: 本次伤害的技能类型（默认追加攻击）
             secondary_skill_type: 同时属于的第二种技能类型
-                （如千冶天赋触发的战技：主类型追加攻击，同时是战技）
+                （如千冶天赋触发的战技：主类型追加攻击，同时是战技；
+                为 FOLLOW_UP 时本次伤害也计入追加攻击增伤 / 追加暴伤）
             log: 要写入的日志（模块自建日志时传入；None 则不记录日志）
             is_attack: 本次伤害是否算作一次"攻击命中"。False=非攻击伤害
                 （如缇宝结界附加伤害）：不触发 on_attack_hit 钩子与
@@ -1485,7 +1528,7 @@ class BattleSimulator:
         if is_attack:
             self._dispatch_before_damage(attacker, skill_type, target, log, token)
         damage, breakdown = self._calc_skill_damage(
-            attacker, effect, target, stats, skill_type
+            attacker, effect, target, stats, skill_type, secondary_skill_type
         )
 
         if log is not None:
@@ -1601,14 +1644,19 @@ class BattleSimulator:
         amount: float,
         *,
         source: str = "skill",
+        extra_heal_bonus: float = 0.0,
     ) -> tuple[float, float]:
         """角色治疗：返回 (实际治疗量, 计入累计治疗的原始治疗量)。
 
-        治疗乘区 = 1 + 治疗者 outgoing_heal + 受治疗者 incoming_heal；
+        治疗乘区 = 1 + 治疗者 outgoing_heal + 受治疗者 incoming_heal + extra_heal_bonus；
+        `extra_heal_bonus` 供"临时治疗量提高"类效果使用（如风堇【暴风停歇】按超速点数提升），
+        与面板的治疗量加成 / 受治疗加成 **同乘区加算**，不单独乘算。
         实际治疗钳制到受治疗者当前生命缺口；溢出部分计入累计治疗。
         """
         raw = max(0.0, amount) * (
-            1.0 + healer.final_stats().outgoing_heal + target.final_stats().incoming_heal
+            1.0 + healer.final_stats().outgoing_heal
+            + target.final_stats().incoming_heal
+            + extra_heal_bonus
         )
         missing = max(0.0, target.final_stats().hp - target.current_hp)
         actual = min(raw, missing)

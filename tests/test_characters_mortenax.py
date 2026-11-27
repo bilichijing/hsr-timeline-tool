@@ -841,6 +841,146 @@ class TestEidolons:
         assert module.charge == 1  # 同一行动去重
 
 
+# ── E2：终结技视为追加攻击 + 全队追加攻击增伤 ─────────────
+
+
+def _make_e2_mortenax(rank: int = 2) -> CharacterUnit:
+    """千冶 E2（星魂参数：追加攻击增伤 75%、充能上限降低至 7）。"""
+    char = _make_mortenax()
+    char.rank = rank
+    char.ranks_raw = {
+        "2": {
+            "id": 150702,
+            "name": "心若死灰，而炉火未熄",
+            "desc": "我方追加攻击增伤，充能上限降低",
+            "param_list": [0.75, 7],
+        },
+    }
+    return char
+
+
+def _make_ult_teammate() -> CharacterUnit:
+    """构造无羁绊模块的队友（150 速先行动；终结技 2.0 倍率、耗能 100）。"""
+    from src.core.damage import DamageType
+    from src.core.skill import Skill, SkillEffect
+
+    char = CharacterUnit(
+        unit_id="mate", name="队友", path="Warlock", element="Fire", level=80,
+    )
+    char.base_stats = BaseStats(atk_base=1000, spd_base=150, energy_max=100)
+    char.base_stats.crit_rate = 0.0  # 固定不暴击，便于断言伤害
+    char.bonus_stats = StatBonus()
+    char.skills = {
+        "preset_normal": Skill(
+            id="preset_normal", name="普攻", skill_type=SkillType.NORMAL, sp_cost=1,
+            effects=[SkillEffect(damage_type=DamageType.NORMAL, multiplier=1.0)],
+        ),
+        "preset_ultra": Skill(
+            id="preset_ultra", name="终结技", skill_type=SkillType.ULTRA,
+            sp_cost=0, energy_cost=100,
+            effects=[SkillEffect(damage_type=DamageType.NORMAL, multiplier=2.0)],
+        ),
+    }
+    return char
+
+
+def _make_e2_team(rank: int = 2) -> tuple[CharacterUnit, CharacterUnit, BattleSimulator]:
+    """千冶 + 队友（队友 150 速先行动，便于直接施放队友技能）。"""
+    char = _make_e2_mortenax(rank) if rank else _make_mortenax()
+    mate = _make_ult_teammate()
+    sim = BattleSimulator(characters=[char, mate], enemies=[_make_enemy()], max_av=100000)
+    sim.setup()
+    return char, mate, sim
+
+
+class TestE2FollowUp:
+    """E2【心若死灰，而炉火未熄】的两个效果。"""
+
+    def test_e2_team_follow_up_buff(self):
+        """E2：战斗开始给全队挂 75% 追加攻击增伤（永久、同名不叠加、来源千冶）。"""
+        from src.core.buff import BuffDuration
+
+        char, mate, sim = _make_e2_team()
+        for ally in (char, mate):
+            assert ally.final_stats().follow_up_dmg_bonus == pytest.approx(0.75)
+        buffs = [b for b in mate.buff_mgr.buffs if b.name == "心若死灰，而炉火未熄"]
+        assert len(buffs) == 1
+        assert buffs[0].stat == "follow_up_dmg_bonus"
+        assert buffs[0].duration_type == BuffDuration.PERMANENT
+        assert buffs[0].source_unit == "mortenax"
+        # 重复挂载不叠加
+        sim.char_modules["mortenax"]._apply_e2_follow_up_bonus(sim)
+        assert mate.final_stats().follow_up_dmg_bonus == pytest.approx(0.75)
+
+    def test_e2_ally_ult_counts_as_follow_up_and_gets_bonus(self):
+        """E2：队友终结技伤害带 secondary=FOLLOW_UP，并吃到 75% 追加攻击增伤。"""
+        _, mate, sim = _make_e2_team()
+        mate.energy = 100
+        sim.step(PlayerAction(unit_id="mate", skill_type=SkillType.ULTRA, target_id="e1"))
+        log = sim.logs[-1]
+        assert log.actor_id == "mate"
+        record = log.damage_records[0]
+        assert record.skill_type == SkillType.ULTRA
+        assert record.secondary_skill_type == SkillType.FOLLOW_UP
+        # 2000 × 追加攻击增伤 (1 + 0.75) × 防御系数 0.5
+        assert record.value == pytest.approx(2000 * 1.75 * _def_factor())
+        assert log.total_damage == pytest.approx(2000 * 1.75 * _def_factor())
+
+    def test_e2_inactive_ally_ult_not_marked(self):
+        """未激活 E2：终结技不视为追加攻击，也不吃追加攻击增伤。"""
+        _, mate, sim = _make_e2_team(rank=0)
+        mate.energy = 100
+        sim.step(PlayerAction(unit_id="mate", skill_type=SkillType.ULTRA, target_id="e1"))
+        record = sim.logs[-1].damage_records[0]
+        assert record.secondary_skill_type is None
+        assert mate.final_stats().follow_up_dmg_bonus == pytest.approx(0.0)
+        assert record.value == pytest.approx(2000 * _def_factor())
+
+    def test_e2_only_ult_marked(self):
+        """E2 只对终结技生效：队友普攻不视为追加攻击、不吃追加增伤。"""
+        _, mate, sim = _make_e2_team()
+        sim.step(PlayerAction(unit_id="mate", skill_type=SkillType.NORMAL, target_id="e1"))
+        record = sim.logs[-1].damage_records[0]
+        assert record.skill_type == SkillType.NORMAL
+        assert record.secondary_skill_type is None
+        assert record.value == pytest.approx(1000 * _def_factor())
+
+    def test_e2_own_enhanced_ult_counts_as_follow_up(self):
+        """E2：千冶自身强化终结技（150714）伤害也视为追加攻击并吃到 75% 增伤。"""
+        char = _make_e2_mortenax()
+        sim = _make_sim(char, _make_enemy())
+        _act(sim, SkillType.ULTRA)  # 开结界（本体无伤害）
+        _freeze_countdown(sim)
+        char.energy = 160
+        _act(sim, SkillType.ULTRA)  # 150714：210% 生命上限
+        log = sim.logs[-1]
+        record = log.damage_records[0]
+        assert record.skill_type == SkillType.ULTRA
+        assert record.secondary_skill_type == SkillType.FOLLOW_UP
+        # 21000 × 易伤 1.3 × 防御系数（减防 20%）× 追加攻击增伤 1.75
+        def_factor = 100 / (100 + 100 * 0.8)
+        assert log.total_damage == pytest.approx(21000 * 1.3 * def_factor * 1.75)
+
+    def test_e2_bonus_applies_to_genuine_follow_up(self):
+        """E2 光环对真正的追加攻击同样生效（天赋追加战技伤害额外 ×1.75）。"""
+        char = _make_e2_mortenax()
+        sim = _make_sim(char, _make_enemy())
+        _act(sim, SkillType.ULTRA)
+        _freeze_countdown(sim)
+        mod = _module(sim)
+        assert mod.charge_limit == 7  # E2 充能上限降低仍生效
+        mod.charge = float(mod._talent_charge_need(char))
+        _act(sim, SkillType.NORMAL)  # 充能达标 → 天赋追加战技
+        fu = [log for log in sim.logs if log.action_type == "follow_up"]
+        assert fu and "追加战技" in fu[-1].notes
+        def_factor = 100 / (100 + 100 * 0.8)
+        assert fu[-1].total_damage == pytest.approx(
+            (3600 + 4 * 1200) * 1.3 * def_factor * 1.75
+        )
+        # 天赋追加战技的第二种技能类型仍是战技（未被 E2 覆盖）
+        assert all(r.secondary_skill_type == SkillType.SKILL for r in fu[-1].damage_records)
+
+
 class TestFatalSave:
     def test_lethal_damage_exits_rage_and_heals(self):
         """无量忿怒下受到致命伤害：不死，退出结界并回复 50% 生命。"""

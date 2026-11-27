@@ -17,7 +17,7 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from ..simulator import BattleSimulator, CharacterUnit, EnemyState, PlayerAction
-    from ..skill import Skill, SkillEffect
+    from ..skill import Skill, SkillEffect, SkillType
     from ..simulator import ActionLog
 
 
@@ -69,6 +69,28 @@ class CharacterModule:
         等字段需由模块保证正确（可在 on_skill_cast 中修正）。
         """
         return skill  # 默认不参与
+
+    def damage_secondary_type(
+        self,
+        sim: BattleSimulator,
+        char: CharacterUnit,
+        skill_type: SkillType,
+    ) -> SkillType | None:
+        """本次施放的技能，其**所有主伤害段**额外视为哪种技能类型（默认 None）。
+
+        调用时机：`_resolve_skill` 结算主伤害段之前，**每个角色模块**都会收到
+        分发（`char` 是本次施放技能的角色，不一定是本模块所属角色——如千冶 E2
+        的「我方角色施放终结技造成伤害时视为追加攻击」对全队生效）。
+
+        返回值约定：
+        - None → 不参与（默认）
+        - SkillType → 本次主伤害段额外标注该类型：写入
+          `DamageRecord.secondary_skill_type`，并据此计入对应增伤乘区
+          （如 FOLLOW_UP → `follow_up_dmg_bonus` / `follow_up_crit_dmg_bonus`）
+
+        多个模块都返回非 None 时，按模块注册顺序（= 队伍顺序）取**第一个**。
+        """
+        return None
 
     def on_countdown(
         self,
@@ -192,6 +214,15 @@ class CharacterModule:
     def skill_deny_reason(self, sim: BattleSimulator, char: CharacterUnit) -> str | None:
         """战技施放被拒绝的原因（None=可施放）。UI 弹窗提示用。"""
         return None
+
+    def heal_bonus_extra(self, sim: BattleSimulator) -> float:
+        """面板「治疗量加成」的额外值（0 = 无）。UI 查询用。
+
+        这些加成**不进** `final_stats().outgoing_heal`，而是在治疗结算时以
+        `sim.heal(..., extra_heal_bonus=)` **同乘区加算**（如风堇【暴风停歇】
+        按超速点数提高治疗量）。UI 把本值与 `outgoing_heal` 相加后展示。
+        """
+        return 0.0
 
 
 def module_params(skill: Any, index: int, default: float) -> float:

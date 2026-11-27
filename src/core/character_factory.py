@@ -16,7 +16,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .eidolon import rank_skill_level_bonuses
+from .eidolon import rank_memo_talent_level_bonus, rank_skill_level_bonuses
 from .damage import DamageType
 from .simulator import CharacterUnit
 from .skill import Skill, SkillEffect, SkillType, parse_all_skills
@@ -159,10 +159,18 @@ def build_character_unit(
     # 行迹属性加成（攻击%/暴击伤害/属性伤害等，满行迹常驻）
     bonus = extract_trace_bonuses(skill_trees_raw)
     bonus = bonus.add(StatBonus(dmg_bonus=dmg_bonus))
-    # 星魂技能等级加成（E3/E5 常见：终结技/战技/天赋+2、普攻+1）
+    # 星魂技能等级加成（E3/E5 常见：终结技/战技/天赋+2、普攻+1、忆灵技+1）
+    # 注意：循环变量不能命名为 bonus——会覆盖上面的 StatBonus，使 bonus_stats 变成 int
     effective_skill_levels = dict(skill_levels or {})
-    for bonus_type, bonus in rank_skill_level_bonuses(ranks_raw, rank).items():
-        effective_skill_levels[bonus_type] = effective_skill_levels.get(bonus_type, level) + bonus
+    rank_bonuses = rank_skill_level_bonuses(ranks_raw, rank)
+    for bonus_type, level_bonus in rank_bonuses.items():
+        effective_skill_levels[bonus_type] = (
+            effective_skill_levels.get(bonus_type, level) + level_bonus
+        )
+    # 忆灵技等级：E3「忆灵技等级+1」（忆灵技上限 10 级）。
+    # 「忆灵天赋等级+1」没有对应 SkillType，由角色模块调用
+    # rank_memo_talent_level_bonus() 自行读取（如风堇 E5）。
+    memo_level = int(memo_skill_level) + rank_bonuses.get(SkillType.MEMO_DNSKILL, 0)
 
     skills = parse_all_skills(
         skills_raw,
@@ -192,7 +200,7 @@ def build_character_unit(
         relic_set_counts=dict(relic_set_counts or {}),
         relic_set_effects={k: dict(v) for k, v in (relic_set_effects or {}).items()},
         memosprite_raw=memosprite_raw or {},
-        memo_skill_level=max(1, min(10, int(memo_skill_level))),
+        memo_skill_level=max(1, min(10, memo_level)),
     )
 
 

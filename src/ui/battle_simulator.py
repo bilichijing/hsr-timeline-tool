@@ -1,4 +1,4 @@
-﻿"""战斗模拟器 GUI 主窗口。
+"""战斗模拟器 GUI 主窗口。
 
 精致深色游戏风界面：侧栏 + 主区域 Tab 布局。
 - 侧栏：队伍快速概览
@@ -3768,6 +3768,14 @@ class BattleSimulatorWindow(QMainWindow):
         # 主要面板属性（生命/攻击/防御/速度/暴击率/暴击伤害）
         final = char.final_stats()
         base = self._char_base_stats(char_index)
+        # 模块提供的"临时治疗量提高"（不进 final_stats，结算时按 extra_heal_bonus 加算），
+        # 展示时并入「治疗量加成」一栏（如风堇【暴风停歇】按超速点数提高）
+        heal_bonus_extra = 0.0
+        char_module = self._interactive_sim.char_modules.get(char.unit_id)
+        if char_module is not None:
+            bonus_fn = getattr(char_module, "heal_bonus_extra", None)
+            if bonus_fn is not None:
+                heal_bonus_extra = float(bonus_fn(self._interactive_sim) or 0.0)
 
         def _num(value: float) -> str:
             """精确数值文本：保留小数并去掉末尾多余的 0（853.776 / 388.08 / 106）。"""
@@ -3819,7 +3827,7 @@ class BattleSimulatorWindow(QMainWindow):
             f"   |   效果命中 {_pct(final.effect_hit)}"
             f"   |   效果抵抗 {_pct(final.effect_res)}\n"
             f"能量恢复效率 {_pct(final.energy_regen)}"
-            f"   |   治疗量加成 {_pct(final.outgoing_heal)}"
+            f"   |   治疗量加成 {_pct(final.outgoing_heal + heal_bonus_extra)}"
             f"   |   属性增伤 {_pct(final.dmg_bonus)}\n"
             f"能量 {_num(char.energy)}/{_num(final.energy_max)}"
         )

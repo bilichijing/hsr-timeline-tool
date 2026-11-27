@@ -1,16 +1,32 @@
-﻿"""风堇（Hyacine, char_id=1409）技能模块：记忆 / 风 / 治疗。
+"""风堇（Hyacine, char_id=1409）技能模块：记忆 / 风 / 治疗。
 
 当前为风堇专用轻量忆灵模型：小伊卡不进入行动队列，仅作为模块状态。
 治疗乘区：实际治疗 = 基础治疗 × (1 + outgoing_heal + incoming_heal)，
 溢出部分计入“累计治疗数值”。
+
+星魂（E1~E6，参数经 `get_rank_param(char.ranks_raw, N, 下标, 默认值)` 读取，
+`char.rank >= N` 时生效）：
+- E1 呵护黑夜中的烛火：雨过天晴期间我方全体生命上限额外 +50%（与雨过天晴
+  自身的 +15% 同乘区加算）；我方角色攻击后回复风堇生命上限 8%（按行动令牌去重）。
+- E2 请来我的庭院坐坐：我方目标生命值降低时速度 +30%，持续 2 回合（同名不叠加）。
+- E3 出发！向阳的历险：终结技 +2 / 普攻 +1 / 忆灵技 +1（忆灵技等级在
+  `character_factory` 里叠加到 `memo_skill_level`）。
+- E4 送你一颗橙晖琥珀：强化【暴风停歇】——仍按行迹同一超速计数口径，
+  每点超出速度给风堇（及继承其面板的小伊卡）额外 +2% 暴击伤害。
+- E5 红霞映入海的背面：战技 +2 / 天赋 +2 / 忆灵天赋 +1（忆灵天赋无对应
+  SkillType，仅记录等级；自动治疗数值仍为实测常量）。
+- E6 天空…应我的祈愿：忆灵技清空累计治疗数值改为 12%（覆盖忆灵技自身 #2）；
+  小伊卡在场时我方全体全属性抗性穿透 +20%（小伊卡离场即移除）。
 """
 
 from __future__ import annotations
 
+import math
 from typing import TYPE_CHECKING
 
 from ..buff import Buff, BuffDuration, StackRule
 from ..damage import DamageType
+from ..eidolon import get_rank_param, rank_memo_talent_level_bonus
 from ..skill import SkillEffect, SkillType, get_skill_by_type
 from . import register
 from .base import CharacterModule, module_params
@@ -44,6 +60,10 @@ TECH_HP_FLAT_ID = "hyacine_tech_hp_flat"
 TRACE_CRIT_BUFF_ID = "hyacine_trace_cloud_crit"
 STORM_HP_PCT_ID = "hyacine_storm_hp_pct"
 STORM_HP_FLAT_ID = "hyacine_storm_hp_flat"
+# 星魂 buff（E2 速度 / E4 暴击伤害 / E6 抗性穿透）
+E2_SPD_BUFF_ID = "hyacine_e2_spd"
+E4_CRIT_BUFF_ID = "hyacine_e4_storm_crit"
+E6_RES_PEN_BUFF_ID = "hyacine_e6_res_pen"
 
 
 def _memo_level_params(raw: dict, skill_id: str, level: int) -> list[float]:
@@ -88,8 +108,24 @@ class HyacineModule(CharacterModule):
     trace_storm_heal_per_point: float = 0.0
     trace_storm_max_excess: float = 0.0
     storm_active: bool = False
+    # ── 星魂状态（参数在 on_battle_start_setup 里按 char.rank 读取）──
+    eidolon_rank: int = 0
+    e1_hp_pct: float = 0.0           # E1：雨过天晴期间我方全体生命上限额外提高
+    e1_heal_pct: float = 0.0         # E1：攻击后回复风堇生命上限的比例
+    e2_spd_pct: float = 0.0          # E2：生命值降低时速度提高
+    e2_turns: int = 2                # E2：速度 buff 持续回合
+    e4_crit_per_point: float = 0.0   # E4：暴风停歇每点超出速度的暴击伤害提高
+    e6_clear_ratio: float = 0.0      # E6：忆灵技清空累计治疗数值的比例（0=忆灵技自身 #2）
+    e6_res_pen: float = 0.0          # E6：小伊卡在场时我方全体全属性抗性穿透
+    memo_talent_level: int = 1       # E5：忆灵天赋等级（仅记录，数值仍为实测常量）
+    # E1 攻击后回复按行动令牌去重（一次行动的多段命中只触发一次）
+    _e1_heal_tokens: set[int] = set()
+    # E5 忆灵天赋等级提示是否还需写入日志（首次风堇技能日志里标注一次）
+    memo_talent_note_pending: bool = False
     # 自动治疗判定快照
     _hp_snapshot: dict[str, float] = {}
+    # E2 判定基准：{单位ID: 生命值比例}（用比例而非绝对值，避免生命上限 buff 误触发）
+    _hp_pct_snapshot: dict[str, float] = {}
 
     # ── 头像徽章（交互页能量球）────────────────────────────
     # 大招 buff【雨过天晴】剩余回合：绿色圆点（参考不死途追击充能徽章）
@@ -114,8 +150,19 @@ class HyacineModule(CharacterModule):
         self.memo_dmg_bonus = 0.0
         self.memo_bonus_stacks = 0
         self.memo_bonus_turns = 0
+        # 生命快照先清空：避免重复 setup 时用上一场战斗的快照误判 E2「生命值降低」
+        self._hp_snapshot = {}
+        self._hp_pct_snapshot = {}
         talent = get_skill_by_type(char.skills, SkillType.TALENT)
         self.talent_params_cache = talent.params if talent is not None else []
+        # 额外能力是**常驻**效果，必须在秘技结算之前读取：
+        # 秘技治疗要以"已含【暴风停歇】+20% 生命上限"的面板为基准，并吃它的治疗加成。
+        self._read_cloud_trace(sim, char)
+        self._read_storm_trace(char)
+        # 星魂参数同样要在进战治疗/秘技之前读取（E4 依赖已读取的【暴风停歇】参数；
+        # E1 的生命上限加成随【雨过天晴】一起在终结技时生效）
+        self._read_eidolon_params(char)
+        self._sync_storm_effects(sim, char)
         # 秘技进战：回复我方全体并提高生命上限
         tech = char.skills.get(SKILL_TECHNIQUE)
         if tech is not None:
@@ -128,9 +175,6 @@ class HyacineModule(CharacterModule):
                 self._heal_ally(sim, char, ally, char.final_stats().hp * heal_pct + heal_flat)
             self._apply_tech_hp_buffs(sim, char, max_pct, turns)
             self.tech_turns = turns
-        self._read_cloud_trace(sim, char)
-        self._read_storm_trace(char)
-        self._sync_storm(sim, char)
         self._update_hp_snapshot(sim)
 
     def _read_cloud_trace(self, sim: BattleSimulator, char: CharacterUnit) -> None:
@@ -204,13 +248,119 @@ class HyacineModule(CharacterModule):
                     self.trace_storm_max_excess = float(params[4])
                 break
 
-    def _storm_heal_bonus(self, char: CharacterUnit) -> float:
-        """暴风停歇提供的治疗量加成（每点超出速度 +1%，有上限）。"""
-        if self.trace_storm_heal_per_point <= 0 or self.trace_storm_speed_threshold <= 0:
-            return 0.0
+    def _read_eidolon_params(self, char: CharacterUnit) -> None:
+        """读取星魂参数（E1~E6）；未激活的星魂对应值归零，避免残留。
+
+        param_list 是 0 基：星魂文案 #1 → 下标 0。
+        """
+        self.eidolon_rank = max(0, min(6, int(getattr(char, "rank", 0))))
+        ranks = char.ranks_raw
+        if self.eidolon_rank >= 1:
+            # E1 #1：雨过天晴期间我方全体生命上限额外提高（50%）
+            self.e1_hp_pct = get_rank_param(ranks, 1, 0, 0.50)
+            # E1 #2：攻击后回复风堇生命上限的比例（8%）
+            self.e1_heal_pct = get_rank_param(ranks, 1, 1, 0.08)
+        else:
+            self.e1_hp_pct = 0.0
+            self.e1_heal_pct = 0.0
+        if self.eidolon_rank >= 2:
+            # E2 #1 速度提高（30%）、#2 持续回合（2）
+            self.e2_spd_pct = get_rank_param(ranks, 2, 0, 0.30)
+            self.e2_turns = max(1, int(get_rank_param(ranks, 2, 1, 2)))
+        else:
+            self.e2_spd_pct = 0.0
+            self.e2_turns = 2
+        # E4 #1（每超过 1 点速度）与行迹 #3 是同一计数口径，统一用 trace_storm_step；
+        # 这里只读 #2（每点超出速度的暴击伤害提高，2%）
+        self.e4_crit_per_point = (
+            get_rank_param(ranks, 4, 1, 0.02) if self.eidolon_rank >= 4 else 0.0
+        )
+        if self.eidolon_rank >= 6:
+            # E6 #1：忆灵技清空累计治疗数值改为该比例（12%）
+            self.e6_clear_ratio = get_rank_param(ranks, 6, 0, 0.12)
+            # E6 #2：小伊卡在场时我方全体全属性抗性穿透提高（20%）
+            self.e6_res_pen = get_rank_param(ranks, 6, 1, 0.20)
+        else:
+            self.e6_clear_ratio = 0.0
+            self.e6_res_pen = 0.0
+        # E5 忆灵天赋等级 = 1 + 星魂「忆灵天赋等级+N」（上限 10 级）。
+        # 忆灵天赋没有对应的 SkillType；且自动治疗数值来自实测常量、不随等级变化，
+        # 因此只记录等级（首次风堇技能日志中说明），不改变治疗数值。
+        self.memo_talent_level = max(
+            1, min(10, 1 + rank_memo_talent_level_bonus(ranks, self.eidolon_rank))
+        )
+        self.memo_talent_note_pending = self.memo_talent_level > 1
+        self._e1_heal_tokens = set()
+
+    def _storm_excess_points(self, char: CharacterUnit) -> int:
+        """【暴风停歇】的"超出速度整点数"（E4 与行迹共用同一计数口径）。
+
+        速度 > #1（200）起算，每超出 #3（1）点记 1 点，只计整点
+        （266.6 速 → 66 点），并按 #5（200 点）封顶。E4 文案未写明上限，
+        这里沿用行迹的同一计数规则（保守实现，不额外放宽封顶值）。
+        """
+        if self.trace_storm_speed_threshold <= 0 or self.trace_storm_max_excess <= 0:
+            return 0
         excess = char.final_stats().spd - self.trace_storm_speed_threshold
         excess = max(0.0, min(excess, self.trace_storm_max_excess))
-        return excess / self.trace_storm_step * self.trace_storm_heal_per_point
+        # 先按"每 #3 点"折成整点（+1e-9 吸收浮点误差）
+        return math.floor(excess / self.trace_storm_step + 1e-9)
+
+    def _storm_heal_bonus(self, char: CharacterUnit) -> float:
+        """暴风停歇提供的治疗量加成（每点超出速度 +1%，有上限）。
+
+        "每超出 1 点速度" 只计**整点**：超出 66.6 点只算 66 点（向下取整），
+        即 266.6 速 → +66%，而不是 +66.6%。
+        """
+        if self.trace_storm_heal_per_point <= 0:
+            return 0.0
+        return self._storm_excess_points(char) * self.trace_storm_heal_per_point
+
+    def _sync_storm_effects(self, sim: BattleSimulator, char: CharacterUnit) -> None:
+        """按当前速度同步【暴风停歇】的生命上限加成与 E4 暴击伤害加成。"""
+        self._sync_storm(sim, char)
+        self._sync_storm_crit(char)
+
+    def _sync_storm_crit(self, char: CharacterUnit) -> None:
+        """E4：暴风停歇获得强化——每点超出速度给风堇 +2% 暴击伤害。
+
+        小伊卡的暴击伤害继承风堇面板（`memosprite_stats`），因此只挂风堇即可。
+        速度变化时直接改已有 buff 的 value：`BuffManager.add()` 对同名 buff
+        取较大值，无法用重新挂载来下调。
+        """
+        if self.e4_crit_per_point <= 0:
+            return
+        value = self._storm_excess_points(char) * self.e4_crit_per_point
+        existing = next(
+            (b for b in char.buff_mgr.buffs if b.id == E4_CRIT_BUFF_ID), None
+        )
+        if value <= 0:
+            char.buff_mgr.remove(E4_CRIT_BUFF_ID)
+            return
+        if existing is not None:
+            existing.value = value
+            return
+        char.buff_mgr.add(Buff(
+            id=E4_CRIT_BUFF_ID,
+            name="送你一颗橙晖琥珀·暴击伤害",
+            stat="crit_dmg",
+            value=value,
+            duration_type=BuffDuration.PERMANENT,
+            duration_count=-1,
+            source_unit=char.unit_id,
+            stack_rule=StackRule.NO_STACK_SAME_NAME,
+        ))
+
+    def heal_bonus_extra(self, sim: BattleSimulator) -> float:
+        """面板「治疗量加成」显示的额外值：【暴风停歇】按超速点数提供的治疗加成。
+
+        该加成不进 `final_stats().outgoing_heal`，而是在 `_heal_ally` 里以
+        `sim.heal(..., extra_heal_bonus=)` 同乘区加算；UI 把它与面板治疗量加成相加展示。
+        """
+        char = next((c for c in sim.characters if c.unit_id == self.unit_id), None)
+        if char is None:
+            return 0.0
+        return self._storm_heal_bonus(char)
 
     def _sync_storm(self, sim: BattleSimulator, char: CharacterUnit) -> None:
         """按当前速度同步【暴风停歇】的生命上限加成（风堇 + 小伊卡同享）。"""
@@ -245,13 +395,46 @@ class HyacineModule(CharacterModule):
                 self.sunny_turns -= 1
                 if self.sunny_turns <= 0:
                     self._remove_sunny_buffs(sim)
-            # 速度可能被 buff 改变：重新同步【暴风停歇】的生命上限加成
-            self._sync_storm(sim, char)
+            # 速度可能被 buff 改变：重新同步【暴风停歇】的生命上限 / E4 暴击伤害
+            self._sync_storm_effects(sim, char)
         self._update_hp_snapshot(sim)
 
     def on_enemy_act(self, sim: BattleSimulator, enemy: EnemyState, log: ActionLog) -> None:
         self._check_auto_heal(sim)
         self._update_hp_snapshot(sim)
+
+    def on_attack_hit(
+        self,
+        sim: BattleSimulator,
+        attacker: CharacterUnit,
+        skill: Skill | None,
+        target: EnemyState,
+        effect: SkillEffect,
+        damage: float,
+        log: ActionLog | None,
+        action_token: int,
+    ) -> None:
+        """E1：风堇处于【雨过天晴】时，我方目标攻击后回复风堇生命上限 #2（8%）。
+
+        按行动令牌去重：一次行动的多段命中只回复一次（`action_token` 是分发时
+        冻结的令牌；读 `sim.action_token` 会在追击链里误判）。
+        """
+        if self.e1_heal_pct <= 0 or self.sunny_turns <= 0:
+            return
+        if action_token in self._e1_heal_tokens:
+            return
+        self._e1_heal_tokens.add(action_token)
+        char = next((c for c in sim.characters if c.unit_id == self.unit_id), None)
+        if char is None:
+            return
+        # 回复量 = 风堇当前生命上限 × #2；`_heal_ally` 会自动叠加治疗加成并计入累计治疗
+        amount = char.final_stats().hp * self.e1_heal_pct
+        # source 用默认 "hyacine"：这仍是一次风堇提供的治疗（遗器 125【甘霖】等按
+        # "风堇/忆灵为我方目标治疗"判定的效果会正常响应）
+        self._heal_ally(sim, char, attacker, amount)
+        note = f"星魂1·攻击后回复（{self.e1_heal_pct * 100:.0f}%生命上限）"
+        if log is not None:
+            log.notes = f"{log.notes} {note}".strip() if log.notes else note
 
     def on_skill_cast(
         self,
@@ -262,6 +445,9 @@ class HyacineModule(CharacterModule):
         target: EnemyState | None,
         log: ActionLog,
     ) -> None:
+        if char.unit_id == self.unit_id:
+            # E5：忆灵天赋等级只在首次风堇技能日志里提示（数值仍为实测常量）
+            self._note_memo_talent_level(log)
         skill_id = str(skill.id)
         if skill_id == SKILL_NORMAL:
             if skill.effects:
@@ -286,6 +472,11 @@ class HyacineModule(CharacterModule):
         target: EnemyState | None,
         log: ActionLog,
     ) -> None:
+        # 速度可能被本次行动改变（如遗器 125【甘霖】提速）→ 行动结束即同步暴风停歇的
+        # 生命上限与 E4 暴击伤害，不等下一个自身回合；
+        # 放在自动治疗判定之前，使本次结算的后续治疗也用更新后的面板。
+        if char.unit_id == self.unit_id:
+            self._sync_storm_effects(sim, char)
         # 任意行动后自动治疗判定
         self._check_auto_heal(sim)
         self._update_hp_snapshot(sim)
@@ -335,16 +526,20 @@ class HyacineModule(CharacterModule):
         *,
         source: str = "hyacine",
     ) -> None:
+        # 【暴风停歇】与【阴云莞尔】都是"治疗量提高"，与面板治疗量加成 / 受治疗加成
+        # **同乘区加算**（传 extra_heal_bonus，不是对 amount 乘算）。
+        extra_heal_bonus = self._storm_heal_bonus(healer)
         # 阴云莞尔：治疗生命值 ≤ 上限 #2 的目标时治疗量提高 #3
         if (
             self.trace_heal_bonus > 0
             and self.trace_heal_hp_ratio > 0
             and target.current_hp <= target.final_stats().hp * self.trace_heal_hp_ratio
         ):
-            amount *= 1.0 + self.trace_heal_bonus
-        # 暴风停歇：每超出阈值 1 点速度，治疗量提高 #4（最多计入 #5 点）
-        amount *= 1.0 + self._storm_heal_bonus(healer)
-        actual, raw = sim.heal(healer, target, amount, source=source)
+            extra_heal_bonus += self.trace_heal_bonus
+        actual, raw = sim.heal(
+            healer, target, amount, source=source,
+            extra_heal_bonus=extra_heal_bonus,
+        )
         self._record_healing(raw)
 
     def _heal_memosprite(self, sim: BattleSimulator, healer: CharacterUnit, amount: float) -> None:
@@ -378,6 +573,8 @@ class HyacineModule(CharacterModule):
         self.memosprite_max_hp = char.final_stats().hp * inherit
         self.memosprite_hp = self.memosprite_max_hp
         self.memosprite_alive = True
+        # E6：小伊卡在场 → 我方全体全属性抗性穿透提高
+        self._sync_e6_res_pen(sim)
         # 被召唤时回能；首次召唤额外回能
         params = _memo_level_params(char.memosprite_raw, MEMO_SUMMON, 1)
         energy = _p(params, 1, 15.0)
@@ -392,7 +589,10 @@ class HyacineModule(CharacterModule):
             return
         params = _memo_level_params(char.memosprite_raw, MEMO_SKILL, char.memo_skill_level)
         ratio = _p(params, 1, 0.10)
-        clear_ratio = _p(params, 2, 0.50)
+        # 忆灵技自身 #2（50%）清空累计治疗数值；E6 改为 #1（12%）
+        clear_ratio = (
+            self.e6_clear_ratio if self.e6_clear_ratio > 0 else _p(params, 2, 0.50)
+        )
         base_value = self.cumulative_healing * ratio
         # 忆灵技是独立的一次攻击行动：开启新行动令牌，使"按行动计"的效果
         # （缇宝 A4 回能、不死途天赋、千冶充能等）把它与风堇本体的行动分开计数
@@ -502,6 +702,8 @@ class HyacineModule(CharacterModule):
         }
 
     def _check_auto_heal(self, sim: BattleSimulator) -> None:
+        # E2：先用"降低前"的生命快照判定生命值降低的我方目标（必须早于自动治疗回复）
+        self._check_hp_drop(sim)
         if not self.memosprite_alive:
             self._update_hp_snapshot(sim)
             return
@@ -518,6 +720,8 @@ class HyacineModule(CharacterModule):
         if self.memosprite_hp <= 0:
             self.memosprite_hp = 0.0
             self.memosprite_alive = False
+            # E6：小伊卡离场 → 移除我方全体的抗性穿透 buff
+            self._sync_e6_res_pen(sim)
             self._update_hp_snapshot(sim)
             return
         char = next((c for c in sim.characters if c.unit_id == self.unit_id), None)
@@ -532,6 +736,78 @@ class HyacineModule(CharacterModule):
                 self._heal_ally(sim, char, ally, amount, source="memosprite")
         self._update_hp_snapshot(sim)
 
+    def _check_hp_drop(self, sim: BattleSimulator) -> None:
+        """E2：我方目标生命值降低时，使其速度提高 #1（30%）持续 #2（2）回合。
+
+        检测点是现有生命快照机制（`_check_auto_heal` / `_update_hp_snapshot`），
+        但基准用**生命值比例**（current_hp / 生命上限）而不是绝对值：
+        `_apply_max_hp_delta()` 在生命上限 buff 变化时保持当前生命比例，
+        绝对值会随上限一起降低；若按绝对值判定，会出现
+        "【暴风停歇】因 E2 提速生效/失效 → 生命上限变化 → 再次触发 E2"的自激循环。
+        真正的伤害 / 生命消耗都会降低生命比例，因此按比例判定不会漏触发。
+
+        持续时间用 `TURNS_SELF_END`：生命降低通常发生在此人自己的回合之外
+        （敌方攻击 / 队友代价扣血），这样 2 回合能覆盖此人接下来的 2 个完整回合；
+        若用 `TURNS_SELF_START`，会在第 2 个回合开始时就把剩余回合扣到 0，
+        实际只吃到约 1 个回合。`BuffManager` 的 `applied_in_self_turn` 规则还会
+        让"在自己回合内获得"的 buff 跳过当回合结束的首次扣减。
+        同名不叠加：重复降低只刷新剩余回合（`NO_STACK_SAME_NAME`）。
+        """
+        active = self.e2_spd_pct > 0
+        for ally in sim.characters:
+            ratio = self._hp_ratio(ally)
+            old_ratio = self._hp_pct_snapshot.get(ally.unit_id)
+            self._hp_pct_snapshot[ally.unit_id] = ratio
+            if not active or old_ratio is None or ratio >= old_ratio - 1e-9:
+                continue
+            ally.buff_mgr.add(Buff(
+                id=E2_SPD_BUFF_ID,
+                name="请来我的庭院坐坐·速度",
+                stat="spd_pct",
+                value=self.e2_spd_pct,
+                duration_type=BuffDuration.TURNS_SELF_END,
+                duration_count=self.e2_turns,
+                # 以持有者自身为来源，buff 才会在该角色自己的回合结束计时
+                source_unit=ally.unit_id,
+                stack_rule=StackRule.NO_STACK_SAME_NAME,
+            ))
+
+    @staticmethod
+    def _hp_ratio(ally: CharacterUnit) -> float:
+        """角色当前生命值比例（生命上限为 0 时按满血处理）。"""
+        max_hp = ally.final_stats().hp
+        return ally.current_hp / max_hp if max_hp > 0 else 1.0
+
+    def _sync_e6_res_pen(self, sim: BattleSimulator) -> None:
+        """E6：小伊卡在场时我方全体全属性抗性穿透 +20%；离场/未召唤时移除。"""
+        if self.e6_res_pen <= 0:
+            return
+        for ally in sim.characters:
+            if self.memosprite_alive:
+                ally.buff_mgr.add(Buff(
+                    id=E6_RES_PEN_BUFF_ID,
+                    name="天空…应我的祈愿·抗性穿透",
+                    stat="res_pen",
+                    value=self.e6_res_pen,
+                    duration_type=BuffDuration.PERMANENT,
+                    duration_count=-1,
+                    source_unit=self.unit_id,
+                    stack_rule=StackRule.NO_STACK_SAME_NAME,
+                ))
+            else:
+                ally.buff_mgr.remove(E6_RES_PEN_BUFF_ID)
+
+    def _note_memo_talent_level(self, log: ActionLog) -> None:
+        """E5：忆灵天赋等级只记录、不改变数值，首次风堇技能日志里说明一次。"""
+        if not self.memo_talent_note_pending:
+            return
+        self.memo_talent_note_pending = False
+        note = (
+            f"忆灵天赋等级 {self.memo_talent_level}"
+            "（自动治疗数值仍为实测常量，不随等级变化）"
+        )
+        log.notes = f"{log.notes} {note}".strip() if log.notes else note
+
     def _talent_params(self) -> list[float]:
         return self.talent_params_cache
 
@@ -540,9 +816,13 @@ class HyacineModule(CharacterModule):
         self._remove_sunny_buffs(sim)
         self.sunny_turns = int(_p(skill.params, 5, 3))
         self.sunny_limit = max(1, self.sunny_turns)
+        # E1：雨过天晴期间我方全体生命上限额外提高 #1（50%）。它和雨过天晴自身的
+        # #3（15%）是同一乘区的加算（合并到同一个 buff、同一持续时间），
+        # 因此 10000 基础生命 → 10000×(1+秘技20%+雨过天晴65%)+150。
+        sunny_hp_pct = _p(skill.params, 3, 0.15) + self.e1_hp_pct
         self._apply_max_hp_delta(
             sim, char,
-            pct=_p(skill.params, 3, 0.15),
+            pct=sunny_hp_pct,
             flat=_p(skill.params, 4, 150.0),
             pct_id=SUNNY_HP_PCT_ID,
             flat_id=SUNNY_HP_FLAT_ID,
@@ -642,4 +922,6 @@ class HyacineModule(CharacterModule):
             self.memosprite_hp = self.memosprite_max_hp * old_memo_ratio
 
     def _update_hp_snapshot(self, sim: BattleSimulator) -> None:
+        # E2：快照更新前的检测点（覆盖只调用本方法的位置，如技能治疗之后）
+        self._check_hp_drop(sim)
         self._hp_snapshot = {ally.unit_id: ally.current_hp for ally in sim.characters}
