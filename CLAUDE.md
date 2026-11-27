@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 492 个用例：488 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 493 个用例：489 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -76,7 +76,7 @@ python verify_api.py
 
 **头像徽章（可选）**：模块可实现 `orb_badge(sim) -> tuple[int, int] | None`（返回 `(剩余, 总数)`，`None` 不显示）+ `BADGE_COLOR`（hex 颜色），交互页能量球会在头像下方画彩色圆点——缇宝【神启】紫 `#B57DEE`、风堇【雨过天晴】绿 `#5FC97E`。已用 `charge` / `CHARGE_STYLE` 的模块（不死途追击充能、千冶天赋 "x/9"）优先，两者不共存于同一位置。
 
-**钩子（`characters/base.py`；光锥 / 遗器基类为其子集）**：
+**钩子（`characters/base.py`；光锥 / 遗器基类为其子集；光锥 / 遗器另有 `on_before_damage`——在本次伤害结算前分发，用于"每次造成伤害时"类自身增益）**：
 
 | 钩子 | 时机 / 用途 |
 |---|---|

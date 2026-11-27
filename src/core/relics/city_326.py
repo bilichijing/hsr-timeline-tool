@@ -1,4 +1,4 @@
-"""遗器套装：千星荟萃之城（id=326）。
+﻿"""遗器套装：千星荟萃之城（id=326）。
 
 2件：装备者施放追加攻击时，攻击力提高 #1，持续 #2 回合。
 当敌方目标被消灭时，我方全体本场战斗暴击伤害提高 #3，该效果无法叠加。
@@ -40,17 +40,17 @@ class CityModule(RelicSetModule):
         if owner.relic_set_counts.get(SET_ID, 0) < 2:
             return
 
-    def on_attack_hit(
+    def on_before_damage(
         self,
         sim: BattleSimulator,
         owner: CharacterUnit,
         attacker: CharacterUnit,
         skill_type: SkillType,
         target: EnemyState,
-        damage: float,
         log,
         action_token: int,
     ) -> None:
+        """追加攻击命中前先上攻击力 buff：本次追击伤害也能吃到。"""
         if owner.relic_set_counts.get(SET_ID, 0) < 2:
             return
         if attacker.unit_id != owner.unit_id or skill_type != SkillType.FOLLOW_UP:

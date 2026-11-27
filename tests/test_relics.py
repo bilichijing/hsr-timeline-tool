@@ -1,4 +1,4 @@
-"""遗器套装效果测试。
+﻿"""遗器套装效果测试。
 
 覆盖两部分：
 - 各套装模块在**战斗内**挂载的条件效果（4 件套等）；
@@ -80,11 +80,11 @@ class TestDuke:
         enemy = sim.enemies[0]
         # 同一行动 8 段 → 8 层
         for token in range(8):
-            module.on_attack_hit(sim, char, char, SkillType.FOLLOW_UP, enemy, 10, None, 1)
+            module.on_before_damage(sim, char, char, SkillType.FOLLOW_UP, enemy, None, 1)
         assert module.stacks == 8
         assert char.final_stats().atk == pytest.approx(1000 * (1 + 0.06 * 8))
         # 新行动清空并重新从 1 层开始
-        module.on_attack_hit(sim, char, char, SkillType.FOLLOW_UP, enemy, 10, None, 2)
+        module.on_before_damage(sim, char, char, SkillType.FOLLOW_UP, enemy, None, 2)
         assert module.stacks == 1
         assert char.final_stats().atk == pytest.approx(1000 * (1 + 0.06))
 
@@ -127,7 +127,7 @@ class TestCity:
         char, sim = _make_owner("326", {"2": [0.24, 2, 0.12]}, count=2)
         module = _relic_module(sim)
         enemy = sim.enemies[0]
-        module.on_attack_hit(sim, char, char, SkillType.FOLLOW_UP, enemy, 10, None, 1)
+        module.on_before_damage(sim, char, char, SkillType.FOLLOW_UP, enemy, None, 1)
         assert char.final_stats().atk == pytest.approx(1000 * 1.24)
         module.on_enemy_dead(sim, char, enemy)
         assert char.final_stats().crit_dmg == pytest.approx(0.5 + 0.12)
@@ -210,3 +210,23 @@ class TestPanelBonus:
     def test_missing_params_fall_back_to_defaults(self):
         assert _panel("132", {})[1].hp == pytest.approx(1000 * 1.12)
         assert _panel("320", {})[1].spd == pytest.approx(106)
+
+    def test_stack_applies_to_current_hit(self):
+        """每次造成伤害时叠的攻击力要吃到当次伤害（首段 +6%，第二段 +12%）。"""
+        from src.core.damage import DamageType
+        from src.core.skill import SkillEffect
+
+        char, sim = _make_owner("115", {"2": [0.2], "4": [0.06, 8, 3]}, count=4)
+        enemy = sim.enemies[0]
+        log = sim.make_follow_up_log(char, enemy, notes="追击")
+        sim.begin_new_action()
+        effect = SkillEffect(
+            damage_type=DamageType.NORMAL, multiplier=1.0,
+            toughness_damage=0, element="Thunder",
+        )
+        sim.deal_damage(char, enemy, effect, skill_type=SkillType.FOLLOW_UP, log=log)
+        first = log.damage_records[-1].breakdown
+        assert first.base_stat_value == pytest.approx(1000 * 1.06)   # 第 1 层已生效
+        sim.deal_damage(char, enemy, effect, skill_type=SkillType.FOLLOW_UP, log=log)
+        second = log.damage_records[-1].breakdown
+        assert second.base_stat_value == pytest.approx(1000 * 1.12)  # 第 2 层

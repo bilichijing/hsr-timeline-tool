@@ -1,4 +1,4 @@
-"""战斗模拟引擎。
+﻿"""战斗模拟引擎。
 
 主循环：
     while not 战斗结束:
@@ -1056,6 +1056,10 @@ class BattleSimulator:
             for effect in skill.effects:
                 if target.is_dead:
                     break  # 目标已死亡离场，跳过后续段
+                # 出手前钩子：让"本次伤害时触发"的自身增益吃到本次伤害
+                self._dispatch_before_damage(
+                    char, skill.skill_type, target, log, hit_token
+                )
                 damage, breakdown = self._calc_skill_damage(
                     char, effect, target, None, skill.skill_type
                 )
@@ -1390,6 +1394,32 @@ class BattleSimulator:
             return fn(*args)
         return None
 
+    def _dispatch_before_damage(
+        self,
+        attacker: CharacterUnit,
+        skill_type: SkillType,
+        target: EnemyState,
+        log: ActionLog | None,
+        action_token: int,
+    ) -> None:
+        """本次伤害结算前分发"出手前"钩子（光锥 / 遗器模块）。
+
+        用于"每次造成伤害时"类自身增益：先落增益、再算本次伤害，
+        使本次伤害也能吃到（如大公 4 件套的攻击力层数）。
+        """
+        lc_module = self.lightcone_modules.get(attacker.unit_id)
+        if lc_module is not None:
+            self._dispatch_lightcone_hook(
+                lc_module, "on_before_damage",
+                self, attacker, attacker, skill_type, target, log, action_token,
+            )
+        for relic_module in self.relic_modules.get(attacker.unit_id, []):
+            self._dispatch_relic_hook(
+                relic_module, "on_before_damage",
+                self, attacker, attacker, skill_type, target, log, action_token,
+            )
+
+
     def flush_extra_action(
         self,
         char: CharacterUnit,
@@ -1449,6 +1479,11 @@ class BattleSimulator:
             stats: 属性快照（None 用当前面板）。延迟结算的伤害（如缇宝结界
                 附加伤害）应传命中时的属性快照，避免吃到行动中段新增的 buff。
         """
+        # 出手前钩子：让"本次伤害时触发"的自身增益（如大公 4 件套的攻击力层数）
+        # 也能吃到本次伤害
+        token = self.action_token if action_token is None else action_token
+        if is_attack:
+            self._dispatch_before_damage(attacker, skill_type, target, log, token)
         damage, breakdown = self._calc_skill_damage(
             attacker, effect, target, stats, skill_type
         )
@@ -1498,7 +1533,6 @@ class BattleSimulator:
 
         # 攻击命中钩子（模块可响应，如天赋追加攻击判定；skill 非模块发起时为 None）
         # 追加攻击等独立行动使用当前 action_token（begin_new_action 已生效）
-        token = self.action_token if action_token is None else action_token
         if is_attack and not target.is_dead:
             attacker.buff_mgr.tick_attack()
             target.buff_mgr.tick_attack()

@@ -1,8 +1,10 @@
-"""遗器套装：毁烬焚骨的大公（id=115）。
+﻿"""遗器套装：毁烬焚骨的大公（id=115）。
 
 2件：追加攻击伤害提高 #1。
 4件：追加攻击的每段命中使装备者攻击力提高 #1，最多 #2 层，持续 #3 回合；
 下一次追加攻击行动开始时移除旧层数，同一行动多段命中不重复清空。
+层数在**本次伤害结算前**挂上（`on_before_damage`），因此本次命中就能吃到
+当层攻击力加成（"每次造成伤害时使攻击力提高"）。
 
 2 件套属性属**无条件面板属性**，已计入局外面板
 （`freesr.RELIC_SET_PANEL_BONUSES`），战斗内不再重复挂载；本模块只负责 4 件套。
@@ -44,17 +46,17 @@ class DukeModule(RelicSetModule):
         self.current_follow_up_token = None
         self.stacks = 0
 
-    def on_attack_hit(
+    def on_before_damage(
         self,
         sim: BattleSimulator,
         owner: CharacterUnit,
         attacker: CharacterUnit,
         skill_type: SkillType,
         target: EnemyState,
-        damage: float,
         log,
         action_token: int,
     ) -> None:
+        """追加攻击每段命中前：先叠攻击力层数，使本次伤害也吃到。"""
         if owner.relic_set_counts.get(SET_ID, 0) < 4:
             return
         if attacker.unit_id != owner.unit_id or skill_type != SkillType.FOLLOW_UP:
