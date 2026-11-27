@@ -89,6 +89,7 @@ from src.core.skill import (
 from src.core.stats import BaseStats, StatBonus
 from src.ui.theme import DARK_STYLE, Colors, ELEMENT_COLORS, PATH_COLORS
 from src.ui.widgets.character_picker import CharacterPickerDialog, ICONS_DIR, _load_character_icon
+from src.ui.widgets.damage_breakdown import DamageBreakdownDialog
 from src.ui.widgets.damage_pie import DamagePieChartWidget
 from src.ui.widgets.enemy_target import EnemyTargetWidget
 from src.ui.widgets.lightcone_picker import LightconePickerDialog
@@ -1160,7 +1161,7 @@ class BattleSimulatorWindow(QMainWindow):
         return page
 
     def _build_detail_tab(self) -> QWidget:
-        """伤害明细页：表格。"""
+        """伤害明细页：表格（双击某行查看各乘区数值）。"""
         page = QWidget()
         layout = QVBoxLayout(page)
         self.detail_table = QTableWidget(0, 9)
@@ -1170,8 +1171,22 @@ class BattleSimulatorWindow(QMainWindow):
         self.detail_table.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         self.detail_table.verticalHeader().setDefaultSectionSize(32)
         self.detail_table.setAlternatingRowColors(True)
+        self.detail_table.setToolTip("双击任意一行查看该次伤害的各乘区数值")
+        self.detail_table.cellDoubleClicked.connect(self._on_detail_row_double_clicked)
         layout.addWidget(self.detail_table)
         return page
+
+    def _on_detail_row_double_clicked(self, row: int, _column: int) -> None:
+        """双击伤害明细行：弹出该行动各段伤害的乘区数值。"""
+        logs = getattr(self, "_detail_logs", [])
+        if not (0 <= row < len(logs)):
+            return
+        log = logs[row]
+        if not log.damage_records:
+            QMessageBox.information(self, "伤害明细", "该行动没有伤害记录。")
+            return
+        dlg = DamageBreakdownDialog(log, self)
+        dlg.exec()
 
     def _build_summary_tab(self) -> QWidget:
         """汇总页：数据卡片 + 状态信息。"""
@@ -4048,7 +4063,8 @@ class BattleSimulatorWindow(QMainWindow):
             self.rank_table.setItem(i, 3, QTableWidgetItem(f"{pct:.1f}%"))
 
     def _fill_detail_table(self, result: BattleResult) -> None:
-        """伤害明细表格。"""
+        """伤害明细表格（同时保存日志列表，供双击展开各乘区）。"""
+        self._detail_logs = list(result.logs)
         self.detail_table.setRowCount(len(result.logs))
         for i, log in enumerate(result.logs):
             self.detail_table.setItem(i, 0, QTableWidgetItem(str(i + 1)))

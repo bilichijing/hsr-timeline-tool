@@ -245,6 +245,187 @@ def calc_laugh_zone(value: float) -> float:
     return 1 + value * 5 / (value + 240)
 
 
+
+@dataclass
+class DamageBreakdown:
+    """一次伤害的各乘区数值（供 UI「伤害明细」逐段展开）。
+
+    最终伤害 = base_value × special_multiplier（已含在 base_value 的构造里）
+             × 各乘区（dmg/vuln/weak/reduction/resistance/defense/crit 等）。
+
+    击破 / 超击破 / 欢愉使用各自的乘区字段，未用到的保持 1.0。
+    """
+
+    damage_type: DamageType
+    element: str
+    base_value: float                 # 基础值（攻击力/生命上限 × 倍率，或固定值）
+    special_multiplier: float = 1.0   # 特殊独立乘区
+    dmg_zone: float = 1.0             # 增伤区 = 1 + 增伤（面板 + 技能/属性额外）
+    vuln_zone: float = 1.0            # 易伤区 = 1 + 易伤
+    weak_zone: float = 1.0            # 虚弱区 = 1 - 虚弱
+    reduction: float = 1.0            # 减伤乘区（多个减伤乘算，未击破额外 10%）
+    resistance: float = 1.0           # 抗性系数 = 1 - 最终抗性
+    defense: float = 1.0              # 防御系数
+    crit: float = 1.0                 # 暴击区 = 1 + 暴击伤害（未暴击为 1）
+    break_effect_zone: float = 1.0    # 击破特攻区 = 1 + 击破特攻
+    break_bonus_zone: float = 1.0     # 击破增伤区 = 1 + 击破增伤
+    elation_multiplier: float = 1.0   # 欢愉基础倍率
+    elation_zone: float = 1.0         # 欢愉度区 = 1 + 欢愉度
+    laugh_bonus_zone: float = 1.0     # 增笑区 = 1 + 增笑
+    laugh_zone: float = 1.0           # 笑点区 / 好活当赏区
+    final: float = 0.0                # 最终伤害
+    notes: dict[str, float] = field(default_factory=dict)  # 附加说明（笑点值/韧性/属性倍率等）
+
+
+def _normal_breakdown(ctx: DamageContext) -> DamageBreakdown:
+    """常规伤害的各乘区。"""
+    stats = ctx.attacker_stats
+    b = DamageBreakdown(
+        damage_type=ctx.damage_type,
+        element=ctx.element,
+        base_value=ctx.base_value,
+        special_multiplier=ctx.special_multiplier,
+        dmg_zone=1 + stats.dmg_bonus + ctx.dmg_bonus,
+        vuln_zone=1 + ctx.vulnerability,
+        weak_zone=1 - ctx.weakness,
+        reduction=calc_damage_reduction(ctx),
+        resistance=calc_resistance(ctx),
+        defense=calc_defense(ctx, attacker_to_defender=True),
+        crit=calc_crit_zone(ctx),
+    )
+    b.final = (
+        b.base_value * b.special_multiplier
+        * b.dmg_zone * b.vuln_zone * b.weak_zone * b.reduction
+        * b.resistance * b.defense * b.crit
+    )
+    return b
+
+
+def _break_breakdown(ctx: DamageContext) -> DamageBreakdown:
+    """击破伤害的各乘区。"""
+    stats = ctx.attacker_stats
+    break_base = BREAK_BASE_COEFF * (ctx.toughness_max / 40 + 0.5)
+    element_mult = BREAK_ELEMENT_MULTIPLIER.get(ctx.element, 1.0)
+    b = DamageBreakdown(
+        damage_type=ctx.damage_type,
+        element=ctx.element,
+        base_value=break_base,
+        special_multiplier=ctx.special_multiplier * element_mult,
+        vuln_zone=1 + ctx.vulnerability,
+        break_effect_zone=1 + stats.break_effect + ctx.break_effect,
+        break_bonus_zone=1 + ctx.break_dmg_bonus,
+        reduction=calc_damage_reduction(ctx),
+        resistance=calc_resistance(ctx),
+        defense=calc_defense(ctx, attacker_to_defender=True),
+    )
+    b.notes["break_base"] = break_base
+    b.notes["element_multiplier"] = element_mult
+    b.notes["toughness_max"] = ctx.toughness_max
+    b.final = (
+        b.base_value * b.special_multiplier
+        * b.vuln_zone * b.break_effect_zone * b.break_bonus_zone
+        * b.reduction * b.resistance * b.defense
+    )
+    return b
+
+
+def _super_break_breakdown(ctx: DamageContext) -> DamageBreakdown:
+    """超击破伤害的各乘区。"""
+    stats = ctx.attacker_stats
+    super_break_base = BREAK_BASE_COEFF * ctx.actual_toughness_reduced / 10
+    b = DamageBreakdown(
+        damage_type=ctx.damage_type,
+        element=ctx.element,
+        base_value=super_break_base,
+        special_multiplier=ctx.special_multiplier * ctx.super_break_multiplier,
+        vuln_zone=1 + ctx.vulnerability,
+        break_effect_zone=1 + stats.break_effect + ctx.break_effect,
+        break_bonus_zone=1 + ctx.break_dmg_bonus,
+        reduction=calc_damage_reduction(ctx),
+        resistance=calc_resistance(ctx),
+        defense=calc_defense(ctx, attacker_to_defender=True),
+    )
+    b.notes["break_base"] = super_break_base
+    b.notes["super_break_multiplier"] = ctx.super_break_multiplier
+    b.notes["toughness_reduced"] = ctx.actual_toughness_reduced
+    b.final = (
+        b.base_value * b.special_multiplier
+        * b.vuln_zone * b.break_effect_zone * b.break_bonus_zone
+        * b.reduction * b.resistance * b.defense
+    )
+    return b
+
+
+def _dot_breakdown(ctx: DamageContext) -> DamageBreakdown:
+    """持续伤害的各乘区（暴击区被替换为持续伤害暴击区，默认 1）。"""
+    stats = ctx.attacker_stats
+    b = DamageBreakdown(
+        damage_type=ctx.damage_type,
+        element=ctx.element,
+        base_value=ctx.base_value,
+        special_multiplier=ctx.special_multiplier,
+        dmg_zone=1 + stats.dmg_bonus + ctx.dmg_bonus,
+        vuln_zone=1 + ctx.vulnerability,
+        weak_zone=1 - ctx.weakness,
+        reduction=calc_damage_reduction(ctx),
+        resistance=calc_resistance(ctx),
+        defense=calc_defense(ctx, attacker_to_defender=True),
+        crit=calc_crit_zone(ctx, is_dot=True),
+    )
+    b.final = (
+        b.base_value * b.special_multiplier
+        * b.dmg_zone * b.vuln_zone * b.weak_zone * b.reduction
+        * b.resistance * b.defense * b.crit
+    )
+    return b
+
+
+def _elation_breakdown(ctx: DamageContext) -> DamageBreakdown:
+    """欢愉伤害的各乘区。"""
+    stats = ctx.attacker_stats
+    # 欢愉技用笑点，其余欢愉伤害用好活当赏
+    if ctx.is_elation_skill:
+        laugh_value = stats.laugh_point
+        laugh_source = "笑点"
+    else:
+        laugh_value = stats.good_joke
+        laugh_source = "好活当赏"
+    b = DamageBreakdown(
+        damage_type=ctx.damage_type,
+        element=ctx.element,
+        base_value=ctx.base_value,
+        special_multiplier=ctx.special_multiplier,
+        elation_multiplier=ctx.elation_multiplier,
+        elation_zone=1 + stats.elation_dmg,
+        laugh_bonus_zone=1 + stats.laugh_bonus,
+        laugh_zone=calc_laugh_zone(laugh_value),
+        vuln_zone=1 + ctx.vulnerability,
+        reduction=calc_damage_reduction(ctx),
+        resistance=calc_resistance(ctx),
+        defense=calc_defense(ctx, attacker_to_defender=True),
+        crit=calc_crit_zone(ctx),
+    )
+    b.notes["laugh_value"] = laugh_value
+    b.notes["laugh_source"] = 1.0 if laugh_source == "好活当赏" else 0.0
+    b.final = (
+        b.elation_multiplier * b.base_value * b.special_multiplier
+        * b.elation_zone * b.laugh_bonus_zone * b.laugh_zone
+        * b.vuln_zone * b.reduction * b.resistance * b.defense * b.crit
+    )
+    return b
+
+
+def _true_breakdown(ctx: DamageContext) -> DamageBreakdown:
+    """真实伤害（无视防御/抗性/增伤/暴击，只取基础值）。"""
+    b = DamageBreakdown(
+        damage_type=ctx.damage_type,
+        element=ctx.element,
+        base_value=ctx.base_value,
+    )
+    b.final = max(0.0, ctx.base_value)
+    return b
+
+
 # ── 6 类伤害计算 ─────────────────────────────────────────
 
 
@@ -259,15 +440,7 @@ def calc_normal_damage(ctx: DamageContext) -> float:
     增伤取自攻击者面板（attacker_stats.dmg_bonus），
     如需技能独立的增伤可叠加到 ctx.dmg_bonus。
     """
-    base = ctx.base_value * ctx.special_multiplier
-    dmg_zone = 1 + ctx.attacker_stats.dmg_bonus + ctx.dmg_bonus
-    vuln_zone = 1 + ctx.vulnerability
-    weak_zone = 1 - ctx.weakness
-    reduction = calc_damage_reduction(ctx)
-    res = calc_resistance(ctx)
-    defense = calc_defense(ctx, attacker_to_defender=True)
-    crit = calc_crit_zone(ctx)
-    return base * dmg_zone * vuln_zone * weak_zone * reduction * res * defense * crit
+    return _normal_breakdown(ctx).final
 
 
 def calc_break_damage(ctx: DamageContext) -> float:
@@ -281,17 +454,7 @@ def calc_break_damage(ctx: DamageContext) -> float:
 
     击破基础值 = 3767.55 × (韧性上限 / 40 + 0.5)
     """
-    break_base = BREAK_BASE_COEFF * (ctx.toughness_max / 40 + 0.5)
-    element_mult = BREAK_ELEMENT_MULTIPLIER.get(ctx.element, 1.0)
-    base = break_base * element_mult * ctx.special_multiplier
-    vuln_zone = 1 + ctx.vulnerability
-    # 击破特攻取自攻击者面板 + ctx 显式叠加
-    be_zone = 1 + ctx.attacker_stats.break_effect + ctx.break_effect
-    break_bonus_zone = 1 + ctx.break_dmg_bonus
-    reduction = calc_damage_reduction(ctx)
-    res = calc_resistance(ctx)
-    defense = calc_defense(ctx, attacker_to_defender=True)
-    return base * vuln_zone * be_zone * break_bonus_zone * reduction * res * defense
+    return _break_breakdown(ctx).final
 
 
 def calc_super_break_damage(ctx: DamageContext) -> float:
@@ -305,16 +468,7 @@ def calc_super_break_damage(ctx: DamageContext) -> float:
 
     超击破基础值 = 3767.55 × 实际削韧值 / 10
     """
-    super_break_base = BREAK_BASE_COEFF * ctx.actual_toughness_reduced / 10
-    base = super_break_base * ctx.super_break_multiplier * ctx.special_multiplier
-    vuln_zone = 1 + ctx.vulnerability
-    # 击破特攻取自攻击者面板 + ctx 显式叠加
-    be_zone = 1 + ctx.attacker_stats.break_effect + ctx.break_effect
-    break_bonus_zone = 1 + ctx.break_dmg_bonus
-    reduction = calc_damage_reduction(ctx)
-    res = calc_resistance(ctx)
-    defense = calc_defense(ctx, attacker_to_defender=True)
-    return base * vuln_zone * be_zone * break_bonus_zone * reduction * res * defense
+    return _super_break_breakdown(ctx).final
 
 
 def calc_dot_damage(ctx: DamageContext) -> float:
@@ -327,15 +481,7 @@ def calc_dot_damage(ctx: DamageContext) -> float:
 
     与常规伤害的唯一区别：暴击区被替换为持续伤害暴击区（默认 1）。
     """
-    base = ctx.base_value * ctx.special_multiplier
-    dmg_zone = 1 + ctx.attacker_stats.dmg_bonus + ctx.dmg_bonus
-    vuln_zone = 1 + ctx.vulnerability
-    weak_zone = 1 - ctx.weakness
-    reduction = calc_damage_reduction(ctx)
-    res = calc_resistance(ctx)
-    defense = calc_defense(ctx, attacker_to_defender=True)
-    crit = calc_crit_zone(ctx, is_dot=True)
-    return base * dmg_zone * vuln_zone * weak_zone * reduction * res * defense * crit
+    return _dot_breakdown(ctx).final
 
 
 def calc_elation_damage(ctx: DamageContext) -> float:
@@ -351,39 +497,29 @@ def calc_elation_damage(ctx: DamageContext) -> float:
     基础值与角色等级相关，80 级固定 7535.107。
     欢愉技用笑点区，其余欢愉伤害用好活当赏区。
     """
-    stats = ctx.attacker_stats
-    base = ctx.elation_multiplier * ctx.base_value * ctx.special_multiplier
-    elation_zone = 1 + stats.elation_dmg
-    laugh_bonus_zone = 1 + stats.laugh_bonus
-    # 欢愉技用笑点，其余用好活当赏
-    if ctx.is_elation_skill:
-        laugh_zone = calc_laugh_zone(stats.laugh_point)
-    else:
-        laugh_zone = calc_laugh_zone(stats.good_joke)
-    vuln_zone = 1 + ctx.vulnerability
-    reduction = calc_damage_reduction(ctx)
-    res = calc_resistance(ctx)
-    defense = calc_defense(ctx, attacker_to_defender=True)
-    crit = calc_crit_zone(ctx)
-    return base * elation_zone * laugh_bonus_zone * laugh_zone * vuln_zone * reduction * res * defense * crit
+    return _elation_breakdown(ctx).final
 
 
 # ── 统一入口 ──────────────────────────────────────────────
 
 
+def damage_breakdown(ctx: DamageContext) -> DamageBreakdown:
+    """按 damage_type 返回各乘区数值（UI 展开 / 校核用）。"""
+    if ctx.damage_type == DamageType.NORMAL:
+        return _normal_breakdown(ctx)
+    if ctx.damage_type == DamageType.BREAK:
+        return _break_breakdown(ctx)
+    if ctx.damage_type == DamageType.SUPER_BREAK:
+        return _super_break_breakdown(ctx)
+    if ctx.damage_type == DamageType.DOT:
+        return _dot_breakdown(ctx)
+    if ctx.damage_type == DamageType.ELATION:
+        return _elation_breakdown(ctx)
+    if ctx.damage_type == DamageType.TRUE:
+        return _true_breakdown(ctx)
+    raise ValueError(f"未知伤害类型: {ctx.damage_type}")
+
+
 def calculate_damage(ctx: DamageContext) -> float:
     """统一伤害计算入口，按 damage_type 分发。"""
-    if ctx.damage_type == DamageType.NORMAL:
-        return calc_normal_damage(ctx)
-    if ctx.damage_type == DamageType.BREAK:
-        return calc_break_damage(ctx)
-    if ctx.damage_type == DamageType.SUPER_BREAK:
-        return calc_super_break_damage(ctx)
-    if ctx.damage_type == DamageType.DOT:
-        return calc_dot_damage(ctx)
-    if ctx.damage_type == DamageType.ELATION:
-        return calc_elation_damage(ctx)
-    if ctx.damage_type == DamageType.TRUE:
-        # 真实伤害：只取基础值，不吃防御/抗性/增伤/暴击
-        return max(0.0, ctx.base_value)
-    raise ValueError(f"未知伤害类型: {ctx.damage_type}")
+    return damage_breakdown(ctx).final

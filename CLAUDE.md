@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 458 个用例：454 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 471 个用例：467 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -56,7 +56,7 @@ python verify_api.py
 - **`src/ui/`** — PySide6 界面：
   - `battle_simulator.py` — 约 4100 行的主窗口（`BattleSimulatorWindow(QMainWindow)`），侧栏 + **7 个 Tab**（配置 / 交互模拟 / 行动日志 / AV 时间轴 / 伤害占比 / 伤害明细 / 汇总）。队伍表 **16 列**（名称 / 光锥 / 遗器 / 星魂 + 12 项属性），双击前三列分别触发三种选择器：名称 → `CharacterPickerDialog`、光锥 → `LightconePickerDialog`、遗器 → `RelicConfigDialog`。真实数据未就绪时回退到 `core.character_factory.make_preset_character()`。队伍配置存 `./cache/team_config.json`（**version 8**，v2~v7 会自动迁移列号；v7 新增 `anim_times`、v8 新增 `auto_advance`）。交互模拟页顶部有「技能动画时间（秒）」：**「统一设置」输入框 +「全部设为该值」按钮**（`_apply_global_anim_time()` 一键统一 6 类，之后仍可逐类调整）+ 6 个 `self.anim_time_spins` 数值框，改动立即作用于运行中的模拟并写回缓存。操作区有 **「自动推进」复选框 `self.auto_advance_check`**：开启后动画链播完自动轮转（`_maybe_auto_advance()`，自动单位连续行动，只在角色回合停下），空格不再手动推进、仅在动画中用于跳过。
   - `theme.py` — 深色 QSS（`DARK_STYLE`）与颜色常量（`Colors`、`ELEMENT_COLORS`、`PATH_COLORS`），样式集中于此，不在控件里硬编码。
-  - `widgets/` — 复用控件：`character_picker`（真实角色选择器，含图标下载）、`lightcone_picker`（光锥选择器 + 叠影 1~5）、`relic_picker`（遗器套装选择器）、`relic_config`（6 部位遗器配置：套装 / 主词条 / 副词条）、`timeline_gantt`（甘特图）、`damage_pie`、`sp_indicator`、`energy_orb`、`enemy_target`。
+  - `widgets/` — 复用控件：`character_picker`（真实角色选择器，含图标下载）、`lightcone_picker`（光锥选择器 + 叠影 1~5）、`relic_picker`（遗器套装选择器）、`relic_config`（6 部位遗器配置：套装 / 主词条 / 副词条）、`timeline_gantt`（甘特图）、`damage_pie`、`damage_breakdown`（伤害乘区展开弹窗，双击伤害明细行打开）、`sp_indicator`、`energy_orb`、`enemy_target`。
   - **面板计算只有一个入口** `BattleSimulatorWindow._apply_row_panel(row)`：角色详情加载完成、选光锥、配遗器、freesr 导入都调它（内部 `compute_panel_breakdown()` → `apply_lightcone_panel_bonus()` → `apply_relic_set_panel_bonus()`），改动面板逻辑不要另写分支。
 
 - **`tests/`** — pytest（扁平结构 `tests/test_*.py`）；`conftest.py` 提供 `tests/fixtures/*.json`（角色 / 光锥 / 遗器列表与详情、怪物列表）作为 fixtures。
@@ -100,7 +100,7 @@ python verify_api.py
 
 - `bp_need=-1` 语义：普攻 = 回复（数量 `bp_add`）；**非普攻 = 不消耗**（如千冶战技"不消耗战技点"、终结技不回复 SP）。
 - 生命倍率伤害：模块在 `on_skill_cast` 把 `effects[0].base_stat` 改为 `"hp"`（parse 默认 atk）；无伤害技能需清空 `effects` 防误伤。
-- `DamageRecord`：`skill_type` × `damage_type` 双维度，`secondary_skill_type` 标注第二种技能类型（如千冶天赋触发的战技 = `FOLLOW_UP` + `SKILL`）。
+- `DamageRecord`：`skill_type` × `damage_type` 双维度，`secondary_skill_type` 标注第二种技能类型（如千冶天赋触发的战技 = `FOLLOW_UP` + `SKILL`），`breakdown`（`DamageBreakdown | None`）保存该段伤害的各乘区快照，供「伤害明细」双击展开。
 - 技能无效行动（`on_resolve_skill` 返回 None）：回合照常消耗，写"无法施放（技能受限）"日志（与战斗结束区分，UI 不误判）。
 
 ## 技能动画链与终结技插队

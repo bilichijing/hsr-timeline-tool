@@ -31,10 +31,12 @@ from typing import TYPE_CHECKING, Any
 from .av_system import ActionEntry, ActionQueue, AV_PER_ACTION
 from .buff import Buff, BuffDuration, BuffManager, StackRule
 from .damage import (
+    DamageBreakdown,
     DamageContext,
     DamageType,
     DefenseContext,
     calculate_damage,
+    damage_breakdown,
     ELATION_BASE_LEVEL_80,
 )
 from .skill import DEFAULT_ANIM_TIMES, Skill, SkillType, get_skill_by_type
@@ -183,6 +185,8 @@ class DamageRecord:
     element: str = ""
     target_id: str = ""
     secondary_skill_type: SkillType | None = None  # 同时属于的第二种技能类型（无则 None）
+    # 各乘区数值（UI「伤害明细」双击展开用；旧快照 / 手动构造的记录可能为 None）
+    breakdown: DamageBreakdown | None = None
 
 
 @dataclass
@@ -1052,7 +1056,9 @@ class BattleSimulator:
             for effect in skill.effects:
                 if target.is_dead:
                     break  # 目标已死亡离场，跳过后续段
-                damage = self._calc_skill_damage(char, effect, target, None, skill.skill_type)
+                damage, breakdown = self._calc_skill_damage(
+                    char, effect, target, None, skill.skill_type
+                )
                 log.damages.append(damage)
                 log.total_damage += damage
                 log.damage_records.append(
@@ -1062,6 +1068,7 @@ class BattleSimulator:
                         damage_type=effect.damage_type,
                         element=effect.element or char.element,
                         target_id=target.unit_id,
+                        breakdown=breakdown,
                     )
                 )
                 self.total_damage += damage
@@ -1078,7 +1085,7 @@ class BattleSimulator:
                     )
                     if broken:
                         log.enemy_broken = True
-                        break_dmg = self._calc_break_damage(char, target)
+                        break_dmg, break_breakdown = self._calc_break_damage(char, target)
                         log.damages.append(break_dmg)
                         log.total_damage += break_dmg
                         log.damage_records.append(
@@ -1088,6 +1095,7 @@ class BattleSimulator:
                                 damage_type=DamageType.BREAK,
                                 element=char.element,
                                 target_id=target.unit_id,
+                                breakdown=break_breakdown,
                             )
                         )
                         self.total_damage += break_dmg
@@ -1184,8 +1192,11 @@ class BattleSimulator:
         target: EnemyState,
         stats: FinalStats | None = None,
         skill_type: SkillType | None = None,
-    ) -> float:
-        """计算技能单段伤害。stats 为属性快照（None 用当前面板）。"""
+    ) -> tuple[float, DamageBreakdown]:
+        """计算技能单段伤害。stats 为属性快照（None 用当前面板）。
+
+        Returns: (伤害, 各乘区数值)
+        """
         if stats is None:
             stats = char.final_stats()
         element = effect.element or char.element
@@ -1245,10 +1256,16 @@ class BattleSimulator:
             toughness_max=target.max_toughness,
             actual_toughness_reduced=effect.toughness_damage,
         )
-        return calculate_damage(ctx)
+        breakdown = damage_breakdown(ctx)
+        return breakdown.final, breakdown
 
-    def _calc_break_damage(self, char: CharacterUnit, target: EnemyState) -> float:
-        """计算击破伤害（韧性归零时触发）。"""
+    def _calc_break_damage(
+        self, char: CharacterUnit, target: EnemyState
+    ) -> tuple[float, DamageBreakdown]:
+        """计算击破伤害（韧性归零时触发）。
+
+        Returns: (伤害, 各乘区数值)
+        """
         stats = char.final_stats()
         def_ctx = DefenseContext(
             attacker_level=char.level,
@@ -1266,7 +1283,8 @@ class BattleSimulator:
             toughness_max=target.max_toughness,
             defense_ctx=def_ctx,
         )
-        return calculate_damage(ctx)
+        breakdown = damage_breakdown(ctx)
+        return breakdown.final, breakdown
 
     # ── 角色技能模块（事件钩子分发）─────────────────────────
 
@@ -1393,7 +1411,9 @@ class BattleSimulator:
             stats: 属性快照（None 用当前面板）。延迟结算的伤害（如缇宝结界
                 附加伤害）应传命中时的属性快照，避免吃到行动中段新增的 buff。
         """
-        damage = self._calc_skill_damage(attacker, effect, target, stats, skill_type)
+        damage, breakdown = self._calc_skill_damage(
+            attacker, effect, target, stats, skill_type
+        )
 
         if log is not None:
             log.damages.append(damage)
@@ -1406,6 +1426,7 @@ class BattleSimulator:
                     element=effect.element or attacker.element,
                     target_id=target.unit_id,
                     secondary_skill_type=secondary_skill_type,
+                    breakdown=breakdown,
                 )
             )
         self.total_damage += damage
@@ -1419,7 +1440,7 @@ class BattleSimulator:
             )
             if broken:
                 log_damage = log if log is not None else None
-                break_dmg = self._calc_break_damage(attacker, target)
+                break_dmg, break_breakdown = self._calc_break_damage(attacker, target)
                 if log_damage is not None:
                     log_damage.damages.append(break_dmg)
                     log_damage.total_damage += break_dmg
@@ -1430,6 +1451,7 @@ class BattleSimulator:
                             damage_type=DamageType.BREAK,
                             element=attacker.element,
                             target_id=target.unit_id,
+                            breakdown=break_breakdown,
                         )
                     )
                     log_damage.enemy_broken = True
@@ -1478,6 +1500,12 @@ class BattleSimulator:
         """
         damage = max(0.0, amount)
         if log is not None:
+            breakdown = DamageBreakdown(
+                damage_type=DamageType.TRUE,
+                element=attacker.element,
+                base_value=amount,
+                final=damage,
+            )
             log.damages.append(damage)
             log.total_damage += damage
             log.damage_records.append(
@@ -1487,6 +1515,7 @@ class BattleSimulator:
                     damage_type=DamageType.TRUE,
                     element=attacker.element,
                     target_id=target.unit_id,
+                    breakdown=breakdown,
                 )
             )
         self.total_damage += damage
