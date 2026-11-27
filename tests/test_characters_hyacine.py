@@ -169,6 +169,20 @@ class TestHyacineSkills:
         module.sunny_turns = 0
         assert module.orb_badge(sim) is None
 
+    def test_memo_skill_is_separate_action(self):
+        """忆灵技是独立攻击行动：开启新行动令牌。
+
+        这样按"行动"计的效果（缇宝 A4 回能、不死途天赋、千冶充能）不会与
+        风堇本体行动去重——本体普攻后忆灵技仍能各自触发一次。
+        """
+        char = _make_hyacine()
+        sim = _make_sim(char)
+        module = _module(sim)
+        module._summon_memosprite(sim, char)
+        token_before = sim.action_token
+        module._execute_memo_skill(sim, char)
+        assert sim.action_token == token_before + 1
+
     def test_auto_heal_once_per_detection_and_sunny_extra(self):
         char = _make_hyacine()
         sim = _make_sim(char)

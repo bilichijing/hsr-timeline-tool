@@ -272,6 +272,9 @@ class HyacineModule(CharacterModule):
         ratio = _p(params, 1, 0.10)
         clear_ratio = _p(params, 2, 0.50)
         base_value = self.cumulative_healing * ratio
+        # 忆灵技是独立的一次攻击行动：开启新行动令牌，使"按行动计"的效果
+        # （缇宝 A4 回能、不死途天赋、千冶充能等）把它与风堇本体的行动分开计数
+        sim.begin_new_action()
         log = sim.make_follow_up_log(
             char, sim.enemies[0],
             notes="小伊卡·乌云乌云快走开！",
