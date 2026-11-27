@@ -790,3 +790,105 @@ class TestHeadwolfTrace:
         sim.setup()
         assert char.final_stats().crit_dmg == pytest.approx(0.5 + 0.4)
         assert char.final_stats().follow_up_crit_dmg_bonus == pytest.approx(0.8)
+
+
+class TestShadowLimbTrace:
+    """影肢：追加攻击伤害 +80%，每层婪酣额外 +10%。"""
+
+    def _char_with_trace(self) -> CharacterUnit:
+        char = _make_ashveil()
+        char.skill_trees_raw = {
+            "group": {
+                "point": {
+                    "point_type": 3,
+                    "point_name": "影肢",
+                    "param_list": [0.8, 1, 0.1],
+                },
+            },
+        }
+        return char
+
+    def _enemy(self) -> EnemyState:
+        return EnemyState(
+            unit_id="e1", name="木桩",
+            max_hp=1_000_000, current_hp=1_000_000,
+            max_toughness=300, current_toughness=300,
+            weakness_elements=["Thunder"], speed=1,
+        )
+
+    def _battle(self):
+        char = self._char_with_trace()
+        sim = BattleSimulator(characters=[char], enemies=[self._enemy()])
+        sim.setup()
+        return sim, char
+
+    def test_follow_up_bonus_applied(self):
+        """0 层婪酣时追加攻击增伤 = 80%。"""
+        sim, char = self._battle()
+        assert char.final_stats().follow_up_dmg_bonus == pytest.approx(0.8)
+
+    def test_bonus_scales_with_greed(self):
+        """每层婪酣 +10%，并随层数变化同步（下调也要生效）。"""
+        sim, char = self._battle()
+        module = sim.char_modules["ashveil"]
+        module.greed = 4
+        module._sync_shadow_limb(char)
+        assert char.final_stats().follow_up_dmg_bonus == pytest.approx(1.2)
+        module.greed = 1
+        module._sync_shadow_limb(char)
+        assert char.final_stats().follow_up_dmg_bonus == pytest.approx(0.9)
+
+    def test_follow_up_damage_uses_bonus(self):
+        """追加攻击伤害 = 同参数常规伤害 × (1 + 影肢加成)。"""
+        from src.core.damage import DamageType
+        from src.core.skill import SkillEffect
+
+        sim, char = self._battle()
+        enemy = sim.enemies[0]
+        effect = SkillEffect(
+            damage_type=DamageType.NORMAL,
+            multiplier=1.0,
+            toughness_damage=0,
+            element="Thunder",
+        )
+        normal = sim.deal_damage(char, enemy, effect, skill_type=SkillType.NORMAL)
+        follow = sim.deal_damage(char, enemy, effect, skill_type=SkillType.FOLLOW_UP)
+        assert follow == pytest.approx(normal * 1.8)
+
+    def test_greed_gained_after_follow_up_damage(self):
+        """婪酣在追击伤害之后获得：本次追击按获得前的层数结算。
+
+        天赋描述"造成等同于 200% 攻击力的雷属性伤害，随后获得 2 层婪酣"。
+        """
+        char = self._char_with_trace()
+        mate = _make_teammate()
+        sim = BattleSimulator(
+            characters=[char, mate],
+            enemies=[
+                EnemyState(
+                    unit_id="enemy_a", name="敌人A",
+                    max_hp=1_000_000, current_hp=1_000_000,
+                    max_toughness=300, current_toughness=300,
+                    weakness_elements=["Thunder"], speed=50,
+                ),
+            ],
+        )
+        sim.setup()
+        module = sim.char_modules["ashveil"]
+        seen: list[float] = []
+        orig = sim.deal_damage
+
+        def spy(attacker, target, effect, **kwargs):
+            if kwargs.get("skill_type") == SkillType.FOLLOW_UP:
+                seen.append(char.buff_mgr.get_value("follow_up_dmg_bonus"))
+            return orig(attacker, target, effect, **kwargs)
+
+        sim.deal_damage = spy
+        assert module.greed == 0
+        _allied_attack(sim, "mate", "enemy_a")   # 队友攻击饲饵 → 天赋追击
+
+        # 追击伤害按 0 层婪酣（+80%）结算
+        assert seen and all(value == pytest.approx(0.8) for value in seen)
+        # 追击之后才获得 2 层婪酣，并把增伤同步为 80% + 2×10%
+        assert module.greed == 2
+        assert char.buff_mgr.get_value("follow_up_dmg_bonus") == pytest.approx(1.0)

@@ -24,6 +24,10 @@
 已实现：
 - 一次追击分为 10 段伤害；10 段合计削韧 5（每段 0.5）。
 - 终结技强化追击/婪酣追击的致命攻击转移：击杀饲饵后继续攻击新饲饵。
+- 额外能力【罪途】【影肢】【头狼】（point_type=3，按 point_name 读取）：
+  - 影肢：追加攻击造成的伤害提高 #1（80%），每有 1 层婪酣额外提高 #3（10%）
+    —— 以 `follow_up_dmg_bonus` buff 挂载，随婪酣层数实时同步。
+  - 头狼：我方全体暴击伤害提高 #1（40%），我方追加攻击暴击伤害额外提高 #2（80%）。
 
 未建模（TODO）：
 - 暂无其他追加攻击削韧明细。
@@ -52,6 +56,9 @@ SKILL_TALENT = "150404"
 SKILL_TECHNIQUE = "150407"  # 秘技（注意：150406 迷宫普攻同为 Technique 类型但无参数）
 
 ELEMENT = "Thunder"  # 雷属性
+
+# 影肢：追加攻击增伤 buff（stat=follow_up_dmg_bonus，随婪酣层数同步）
+SHADOW_LIMB_BUFF_ID = "ashveil_shadow_limb"
 
 
 @register
@@ -89,6 +96,8 @@ class AshveilModule(CharacterModule):
     greed_gained_total: int = 0      # E6：整场战斗累计获得过的婪酣层数
     trace_headwolf_crit: float = 0.0        # 头狼：我方全体暴击伤害提高
     trace_headwolf_follow_crit: float = 0.0 # 头狼：我方追加攻击暴击伤害额外提高
+    trace_shadow_base: float = 0.0          # 影肢：追加攻击伤害提高
+    trace_shadow_per_greed: float = 0.0     # 影肢：每层婪酣追加攻击额外提高
 
     # 已处理天赋的受击行动令牌集合（按行动计：一次攻击行动的多段命中
     # 只触发一次"固定回 8 能量 + 追击判定"，避免战技 5 段回 5 次）。
@@ -144,6 +153,9 @@ class AshveilModule(CharacterModule):
         self._e6_res_original = {}
         self.greed_gained_total = 0
         self._read_headwolf_trace(sim, char)
+        self._read_shadow_limb_trace(char)
+        # 影肢：追加攻击增伤随婪酣层数（初始 0 层）
+        self._sync_shadow_limb(char)
         # 战斗开始：当前场上生命值最低的敌方单体成为饲饵
         lowest = self._lowest_hp_enemy(sim)
         if lowest is not None:
@@ -250,6 +262,8 @@ class AshveilModule(CharacterModule):
         greed_before = self.greed
         while self.greed >= greed_cost:
             self.greed -= greed_cost
+            # 婪酣减少：影肢的追加攻击增伤同步下调（本次追击按消耗后的层数结算）
+            self._sync_shadow_limb(char)
             current_target = self._bait(sim) or target
             if current_target is None:
                 break
@@ -264,6 +278,7 @@ class AshveilModule(CharacterModule):
             refund = int(removed * self.e2_return_rate)
             self.greed = min(self.greed_cap, self.greed + refund)
             self.greed_gained_total += refund
+            self._sync_shadow_limb(char)
             self._update_e6_dmg_buff(char)
 
     def on_enemy_dead(self, sim: BattleSimulator, enemy: EnemyState) -> None:
@@ -430,11 +445,59 @@ class AshveilModule(CharacterModule):
         # 天赋固定回能归属于"被攻击"那次攻击：挂在触发攻击的日志上
         sim.defer_energy(char, talent_energy, fixed=True, log=trigger_log)
         # 获得婪酣（钳制上限；E2 提高上限）
+        # 注意：婪酣在追击伤害结算之后才获得（天赋描述"造成伤害，随后获得婪酣"），
+        # 因此本次追击的影肢增伤仍按获得前的层数结算。
         greed_before = self.greed
         greed_gain = int(module_params(talent, 5, 2))
         self.greed = min(greed_before + greed_gain, self.greed_cap)
         self.greed_gained_total += self.greed - greed_before
+        self._sync_shadow_limb(char)
         self._update_e6_dmg_buff(char)
+
+    def _read_shadow_limb_trace(self, char: CharacterUnit) -> None:
+        """影肢：不死途追加攻击伤害提高 #1（80%），每层婪酣额外提高 #3（10%）。"""
+        self.trace_shadow_base = 0.0
+        self.trace_shadow_per_greed = 0.0
+        for group in char.skill_trees_raw.values():
+            if not isinstance(group, dict):
+                continue
+            for point in group.values():
+                if not isinstance(point, dict) or point.get("point_type") != 3:
+                    continue
+                if point.get("point_name") != "影肢":
+                    continue
+                params = point.get("param_list") or []
+                if len(params) >= 1:
+                    self.trace_shadow_base = float(params[0])
+                if len(params) >= 3:
+                    self.trace_shadow_per_greed = float(params[2])
+                return
+
+    def _sync_shadow_limb(self, char: CharacterUnit) -> None:
+        """把「影肢」的追加攻击增伤同步为当前婪酣层数对应的值。
+
+        以 buff（`stat="follow_up_dmg_bonus"`）挂载：追加攻击结算时
+        `_calc_skill_damage` 会把它计入增伤区（仅 `skill_type == FOLLOW_UP`）。
+        婪酣减少（终结技消耗）时要同步下调，因此直接改已有 buff 的 value，
+        不能走 `BuffManager.add()` 的"取较大值"逻辑。
+        """
+        if self.trace_shadow_base <= 0 and self.trace_shadow_per_greed <= 0:
+            return
+        value = self.trace_shadow_base + self.trace_shadow_per_greed * self.greed
+        for buff in char.buff_mgr.buffs:
+            if buff.id == SHADOW_LIMB_BUFF_ID:
+                buff.value = value
+                return
+        char.buff_mgr.add(Buff(
+            id=SHADOW_LIMB_BUFF_ID,
+            name="影肢",
+            stat="follow_up_dmg_bonus",
+            value=value,
+            duration_type=BuffDuration.PERMANENT,
+            duration_count=-1,
+            source_unit=char.unit_id,
+            stack_rule=StackRule.NO_STACK_SAME_NAME,
+        ))
 
     def _read_headwolf_trace(self, sim: BattleSimulator, char: CharacterUnit) -> None:
         """头狼：我方全体暴击伤害提高；我方追加攻击暴击伤害额外提高。"""
