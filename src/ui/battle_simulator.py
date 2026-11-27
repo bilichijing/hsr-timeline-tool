@@ -1089,7 +1089,10 @@ class BattleSimulatorWindow(QMainWindow):
         layout.addWidget(ops_group)
 
         # 日志表格
-        hint = QLabel("提示：选中某行后点击「回溯到此回合」可回到该回合重新操作（旧记录灰显保留）")
+        hint = QLabel(
+            "提示：选中某行后点击「回溯到此回合」可回到该回合重新操作（旧记录灰显保留）；"
+            "双击某行可查看该行伤害的各乘区数值"
+        )
         hint.setStyleSheet(f"color: {Colors.TEXT_SECONDARY}; font-size: 11px;")
         layout.addWidget(hint)
 
@@ -1104,6 +1107,12 @@ class BattleSimulatorWindow(QMainWindow):
         self.interactive_log_table.setAlternatingRowColors(True)
         self.interactive_log_table.setSelectionBehavior(QTableWidget.SelectRows)
         self.interactive_log_table.setEditTriggers(QTableWidget.NoEditTriggers)
+        self.interactive_log_table.setToolTip("双击任意一行查看该次伤害的各乘区数值")
+        self.interactive_log_table.cellDoubleClicked.connect(
+            self._on_interactive_row_double_clicked
+        )
+        # 表格行 → 日志对象（含回溯后灰显的旧记录），供双击展开乘区
+        self._interactive_log_rows: list = []
         layout.addWidget(self.interactive_log_table)
 
         return page
@@ -1182,6 +1191,18 @@ class BattleSimulatorWindow(QMainWindow):
         if not (0 <= row < len(logs)):
             return
         log = logs[row]
+        if not log.damage_records:
+            QMessageBox.information(self, "伤害明细", "该行动没有伤害记录。")
+            return
+        dlg = DamageBreakdownDialog(log, self)
+        dlg.exec()
+
+    def _on_interactive_row_double_clicked(self, row: int, _column: int) -> None:
+        """双击交互模拟日志行：弹出该行动各段伤害的乘区数值。"""
+        rows = getattr(self, "_interactive_log_rows", [])
+        if not (0 <= row < len(rows)):
+            return
+        log = rows[row]
         if not log.damage_records:
             QMessageBox.information(self, "伤害明细", "该行动没有伤害记录。")
             return
@@ -2701,6 +2722,7 @@ class BattleSimulatorWindow(QMainWindow):
         self.btn_start_interactive.setText("↻ 重新开始")
         self.btn_rewind.setEnabled(True)
         self.interactive_log_table.setRowCount(0)
+        self._interactive_log_rows = []
         self._update_interactive_display()
         # 自动推进开启时：开局若干段动画播完后自动轮到第一个行动者
         self._maybe_auto_advance()
@@ -3069,6 +3091,7 @@ class BattleSimulatorWindow(QMainWindow):
                 self._set_interactive_log_row(i, log, is_old=False)
             for i, log in enumerate(old_logs):
                 self._set_interactive_log_row(len(logs) + i, log, is_old=True)
+            self._interactive_log_rows = list(logs) + list(old_logs)
 
         # 更新按钮状态
         is_active = self._interactive_active
