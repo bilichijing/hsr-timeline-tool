@@ -1,4 +1,4 @@
-"""缇宝（Tribbie, char_id=1403）技能模块单元测试。
+﻿"""缇宝（Tribbie, char_id=1403）技能模块单元测试。
 
 技能参数取自 nanoka 真实数据（version 4.4.55）的 L1 数值。
 测试角色面板：生命上限 10000（伤害断言以此计算），能量上限 120。
@@ -765,3 +765,78 @@ class TestA2Dynamic:
         ally.base_stats.hp_base += 3000
         module._sync_a2_hp(sim, char)
         assert char.final_stats().hp == pytest.approx(10000 + (10000 + 8000) * A2_RATIO)
+
+
+class TestExtraActionFieldDamage:
+    """独立行动（追加攻击 / 忆灵技）也要触发结界附加伤害。"""
+
+    def _sim_with_field(self):
+        char, ally = _make_tribbie(), _make_ally()
+        enemy = _make_enemy()
+        sim = _make_sim(char, ally, enemy=enemy)
+        _ultra(sim, "tribbie")          # 开结界
+        return sim, char, enemy
+
+    def test_extra_action_triggers_added_damage(self):
+        """追击/忆灵技这类独立行动：flush_extra_action 后才结算附加伤害。"""
+        from src.core.skill import SkillType as ST
+
+        sim, char, enemy = self._sim_with_field()
+        ally = sim.characters[1]
+        sim.begin_new_action()                 # 独立行动（如忆灵技）
+        log = sim.make_follow_up_log(ally, enemy, notes="忆灵技")
+        effect = next(
+            s.effects[0] for s in ally.skills.values()
+            if s.skill_type == ST.NORMAL and s.effects
+        )
+        sim.deal_damage(ally, enemy, effect, skill_type=ST.MEMO_DNSKILL, log=log)
+        mod = _module(sim)
+        assert len(log.damage_records) == 1          # 还没结算附加伤害
+        sim.flush_extra_action(ally, log)
+        assert len(log.damage_records) == 2          # 附加伤害并入该行动日志
+        assert mod._action_targets == {}
+
+    def test_extra_action_flushes_only_once(self):
+        """同一行动（追击链多段）只结算一次附加伤害。"""
+        from src.core.skill import SkillType as ST
+
+        sim, char, enemy = self._sim_with_field()
+        ally = sim.characters[1]
+        sim.begin_new_action()                 # 独立行动（如追击链）
+        log = sim.make_follow_up_log(ally, enemy, notes="追击链")
+        effect = next(
+            s.effects[0] for s in ally.skills.values()
+            if s.skill_type == ST.NORMAL and s.effects
+        )
+        for _ in range(5):
+            sim.deal_damage(ally, enemy, effect, skill_type=ST.FOLLOW_UP, log=log)
+        sim.flush_extra_action(ally, log)
+        assert len(log.damage_records) == 6          # 5 段 + 1 次附加伤害
+        sim.flush_extra_action(ally, log)            # 再来一次不应追加
+        assert len(log.damage_records) == 6
+
+    def test_extra_action_does_not_break_pending_main_action(self):
+        """独立行动提前结算时，主行动待结算的附加伤害仍保留到行动结束。"""
+        from src.core.skill import SkillType as ST
+
+        sim, char, enemy = self._sim_with_field()
+        ally = sim.characters[1]
+        # 主行动：先打一下（token T 记录目标）
+        sim.begin_new_action()
+        main_log = sim.make_follow_up_log(ally, enemy, notes="主行动")
+        effect = next(
+            s.effects[0] for s in ally.skills.values()
+            if s.skill_type == ST.NORMAL and s.effects
+        )
+        sim.deal_damage(ally, enemy, effect, skill_type=ST.NORMAL, log=main_log)
+        # 嵌套的独立行动（如触发的追击）
+        sim.begin_new_action()
+        extra_log = sim.make_follow_up_log(ally, enemy, notes="追击")
+        sim.deal_damage(ally, enemy, effect, skill_type=ST.FOLLOW_UP, log=extra_log)
+        sim.flush_extra_action(ally, extra_log)
+        assert len(extra_log.damage_records) == 2       # 追击 + 它的附加伤害
+        assert len(main_log.damage_records) == 1        # 主行动的附加伤害还没结算
+        # 主行动结束（on_post_skill 的路径）
+        mod = _module(sim)
+        mod._flush_added_damage(sim)
+        assert len(main_log.damage_records) == 2

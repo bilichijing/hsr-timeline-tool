@@ -1,4 +1,4 @@
-"""千冶•刃（Mortenax Blade）技能模块。char_id=1507，虚无 / 火 / 5 星。
+﻿"""千冶•刃（Mortenax Blade）技能模块。char_id=1507，虚无 / 火 / 5 星。
 
 机制：
 - 伤害全部基于【生命上限】倍率（base_stat="hp"）。
@@ -804,6 +804,8 @@ class MortenaxModule(CharacterModule):
         # 同步日志快照
         log.energy_after = char.energy
         log.sp_after = sim.sp.current
+        # 独立行动结束：通知其他模块做"攻击后"收尾（如缇宝结界附加伤害）
+        sim.flush_extra_action(char, log, token)
 
     def _follow_up_deal(
         self,

@@ -1,4 +1,4 @@
-"""不死途（Ashveil）技能模块。char_id=1504，巡猎 / 雷 / 5 星。
+﻿"""不死途（Ashveil）技能模块。char_id=1504，巡猎 / 雷 / 5 星。
 
 机制：
 - 【饲饵】：敌方单体标记，仅最新目标生效（施加新饲饵时旧饲饵失效）。
@@ -650,6 +650,7 @@ class AshveilModule(CharacterModule):
         if target is None or multiplier <= 0:
             return None
         log = sim.make_follow_up_log(char, target, notes=notes)
+        follow_token = sim.action_token
         segment_multiplier = multiplier / 10.0
         segment_toughness = 5.0 / 10.0
         current_target = target
@@ -674,4 +675,6 @@ class AshveilModule(CharacterModule):
         # 同步日志快照（回能/SP 变化发生在打伤害前后；延迟回能在发放时刷新）
         log.energy_after = char.energy
         log.sp_after = sim.sp.current
+        # 独立行动结束：通知其他模块做"攻击后"收尾（如缇宝结界附加伤害）
+        sim.flush_extra_action(char, log, follow_token)
         return log

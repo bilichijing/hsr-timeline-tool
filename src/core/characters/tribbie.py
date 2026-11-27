@@ -1,4 +1,4 @@
-"""缇宝（Tribbie）技能模块。char_id=1403，同谐 / 量子 / 5 星。
+﻿"""缇宝（Tribbie）技能模块。char_id=1403，同谐 / 量子 / 5 星。
 
 机制：
 - 【神启】：战技/秘技进战获得，持续 #2（3）回合（自身回合开始 -1）。
@@ -105,6 +105,8 @@ class TribbieModule(CharacterModule):
     _action_logs: dict[int, "ActionLog"] = {}
     # 各行动命中时的属性快照（附加伤害用命中时面板，避免吃到行动中段新增的 A6 等 buff）
     _action_stats: dict[int, "FinalStats"] = {}
+    # 已经结算过附加伤害的行动令牌（追击链多段命中只触发一次；独立行动会提前结算）
+    _flushed_tokens: set[int] = set()
     # 行迹参数（on_battle_start 从 skill_trees 读取）
     a2_hp_ratio: float = TRACE_A2_HP_RATIO
     a4_start_energy: float = TRACE_A4_START_ENERGY
@@ -150,6 +152,7 @@ class TribbieModule(CharacterModule):
         self._action_targets = {}
         self._action_logs = {}
         self._action_stats = {}
+        self._flushed_tokens = set()
         # 读取行迹额外能力参数
         self._read_trace_params(char)
 
@@ -256,7 +259,7 @@ class TribbieModule(CharacterModule):
 
         # 结界期间：记录被攻击目标（延迟到 on_post_skill 结算附加伤害）。
         # 附加伤害并入触发它的那次行动（log 为触发攻击的日志，不单独成行动）
-        if self.field_turns > 0:
+        if self.field_turns > 0 and action_token not in self._flushed_tokens:
             self._action_targets.setdefault(action_token, []).append(target.unit_id)
             if action_token not in self._extra_tokens:
                 self._extra_tokens.add(action_token)
@@ -321,9 +324,27 @@ class TribbieModule(CharacterModule):
             if owner is not None:
                 self._sync_a2_hp(sim, owner)
 
-    def _flush_added_damage(self, sim: BattleSimulator) -> None:
-        """结算所有待处理的结界附加伤害（取被攻击目标中生命值最高者）。"""
-        if not self._action_targets:
+    def on_extra_action_end(self, sim: BattleSimulator, char: CharacterUnit, log, token: int) -> None:
+        """独立行动（追加攻击 / 忆灵技等）结算完毕：立即结算该行动的附加伤害。"""
+        if self.field_turns <= 0:
+            return
+        self._flush_added_damage(sim, only_token=token)
+
+    def _flush_added_damage(
+        self, sim: BattleSimulator, only_token: int | None = None
+    ) -> None:
+        """结算待处理的结界附加伤害（取被攻击目标中生命值最高者）。
+
+        Args:
+            only_token: 只结算该行动令牌（独立行动结束时用）；None = 全部
+        """
+        if only_token is not None:
+            pending = {
+                t: v for t, v in self._action_targets.items() if t == only_token
+            }
+        else:
+            pending = self._action_targets
+        if not pending:
             return
         char = next((c for c in sim.characters if c.unit_id == self.unit_id), None)
         if char is None:
@@ -331,7 +352,11 @@ class TribbieModule(CharacterModule):
             self._action_logs.clear()
             self._action_stats.clear()
             return
-        for token, unit_ids in list(self._action_targets.items()):
+        for token, unit_ids in list(pending.items()):
+            # 同一行动只结算一次（追击链多段命中 / 独立行动的提前结算都靠它去重）
+            if token in self._flushed_tokens:
+                continue
+            self._flushed_tokens.add(token)
             # 被攻击且仍在场的敌人（已死亡离场者不参与选取）
             targets = [e for e in sim.enemies if e.unit_id in unit_ids]
             if not targets:
@@ -354,9 +379,11 @@ class TribbieModule(CharacterModule):
                     char, highest, action_damage * self.e1_true_ratio,
                     skill_type=SkillType.ADDED, log=log,
                 )
-        self._action_targets.clear()
-        self._action_logs.clear()
-        self._action_stats.clear()
+        # 只清理本次结算的令牌（独立行动提前结算时不能清掉进行中主行动的记录）
+        for token in list(pending):
+            self._action_targets.pop(token, None)
+            self._action_logs.pop(token, None)
+            self._action_stats.pop(token, None)
 
     def enemy_buffs(
         self,

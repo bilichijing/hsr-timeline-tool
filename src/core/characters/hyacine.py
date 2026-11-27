@@ -397,6 +397,7 @@ class HyacineModule(CharacterModule):
         # 忆灵技是独立的一次攻击行动：开启新行动令牌，使"按行动计"的效果
         # （缇宝 A4 回能、不死途天赋、千冶充能等）把它与风堇本体的行动分开计数
         sim.begin_new_action()
+        memo_token = sim.action_token
         log = sim.make_follow_up_log(
             char, sim.enemies[0],
             notes="小伊卡·乌云乌云快走开！",
@@ -429,6 +430,9 @@ class HyacineModule(CharacterModule):
         lc_module = sim.lightcone_modules.get(char.unit_id)
         if lc_module is not None:
             sim._dispatch_lightcone_hook(lc_module, "on_memo_skill_end", sim, char, log)
+        # 忆灵技是独立行动：通知其他模块做"攻击后"收尾（如缇宝结界附加伤害）；
+        # 显式传本次忆灵技的令牌（忆灵技期间可能触发了追击、令牌已前进）
+        sim.flush_extra_action(char, log, memo_token)
         self.cumulative_healing *= max(0.0, 1.0 - clear_ratio)
         # 小伊卡技能后，自身持续效果回合 -1
         if self.memo_bonus_turns > 0:

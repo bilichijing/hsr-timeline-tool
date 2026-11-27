@@ -122,6 +122,19 @@ class CharacterModule:
         才结算的效果使用（如缇宝结界附加伤害取被攻击目标中生命值最高者）。
         """
 
+    def on_extra_action_end(
+        self,
+        sim: BattleSimulator,
+        char: CharacterUnit,
+        log: ActionLog | None,
+        token: int,
+    ) -> None:
+        """一次"独立行动"（追加攻击 / 忆灵技 / 秘技进战等）结算完毕。
+
+        这类行动不经过 `_resolve_skill`，因此没有 `on_post_skill`；需要
+        "攻击后触发"的收尾效果（如缇宝结界附加伤害）在这里结算。
+        """
+
     def on_enemy_act(
         self,
         sim: BattleSimulator,

@@ -1390,6 +1390,27 @@ class BattleSimulator:
             return fn(*args)
         return None
 
+    def flush_extra_action(
+        self,
+        char: CharacterUnit,
+        log: ActionLog | None,
+        token: int | None = None,
+    ) -> None:
+        """一次"独立行动"（追加攻击 / 忆灵技等）结算完毕。
+
+        这类行动不经过 `_resolve_skill`，因此没有 `on_post_skill`；
+        需要"攻击后触发"的效果（如缇宝结界的附加伤害）在这里结算。
+
+        Args:
+            token: 该独立行动的行动令牌（默认取当前 `action_token`）；
+                模块据此只结算这一次行动的附加伤害，不影响进行中的主行动。
+        """
+        action_token = self.action_token if token is None else token
+        for module in self.char_modules.values():
+            self._dispatch_hook(
+                module, "on_extra_action_end", self, char, log, action_token
+            )
+
     # ── 模块可用的公共 API ─────────────────────────────────
 
     def deal_damage(
