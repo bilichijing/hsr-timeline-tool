@@ -75,8 +75,13 @@ class LightconeModule:
         self,
         sim: BattleSimulator,
         owner: CharacterUnit,
+        log: ActionLog | None = None,
     ) -> None:
-        """装备者的忆灵技完整结算后（含全部目标伤害）。"""
+        """装备者的忆灵技完整结算后（含全部目标伤害）。
+
+        Args:
+            log: 本次忆灵技的日志（额外伤害可写进它，便于在伤害明细中展示）
+        """
 
     def on_attack_hit(
         self,

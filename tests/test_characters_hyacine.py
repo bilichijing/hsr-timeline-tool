@@ -1,4 +1,4 @@
-"""风堇（char_id=1409）技能与轻量忆灵小伊卡测试。"""
+﻿"""风堇（char_id=1409）技能与轻量忆灵小伊卡测试。"""
 
 from __future__ import annotations
 
@@ -250,3 +250,70 @@ class TestBattleStartAV:
         assert actor.unit_id == "hyacine"
         assert actor.speed == pytest.approx(260)
         assert actor.current_av == pytest.approx(10000 / 260)
+
+
+class TestSunnyAtCastTime:
+    """【雨过天晴】在施放终结技时立刻生效（而不是行动结束才生效）。"""
+
+    def _sim(self):
+        char = _make_hyacine()
+        ally = CharacterUnit(unit_id="ally", name="队友", path="Rogue", element="Thunder", level=80)
+        ally.base_stats = BaseStats(hp_base=5000, spd_base=90, energy_max=100)
+        ally.bonus_stats = StatBonus()
+        enemy = EnemyState(
+            unit_id="e1", name="木桩", max_hp=100000, current_hp=100000,
+            max_toughness=100, current_toughness=100, weakness_elements=["Wind"], speed=0,
+        )
+        sim = BattleSimulator(characters=[char, ally], enemies=[enemy])
+        sim.setup()
+        return sim, char, ally
+
+    def test_sunny_visible_to_other_modules_skill_end(self):
+        """其他角色 on_skill_end（如缇宝天赋追击）能看到雨过天晴提高后的生命上限。"""
+        sim, char, ally = self._sim()
+        hp_before = ally.final_stats().hp
+        seen: dict[str, float] = {}
+
+        class _Probe:
+            def on_skill_end(self, sim_, char_, skill, action, target, log):
+                seen.update({c.unit_id: c.final_stats().hp for c in sim_.characters})
+
+        sim.char_modules["probe"] = _Probe()
+        char.energy = 140
+        sim.execute_ultra(0, target_id="e1")
+        module = _module(sim)
+        assert module.sunny_turns == 3
+        # 终结技 #3 = 0.15、#4 = 150：我方全体生命上限提高
+        # 基础生命 5000 + 秘技 20% + 雨过天晴 15% / 150 = 5000×1.35 + 150
+        expected_hp = 5000 * (1 + 0.20 + 0.15) + 150
+        assert seen["ally"] == pytest.approx(expected_hp)
+        assert ally.final_stats().hp == pytest.approx(expected_hp)
+        assert hp_before > 0
+
+    def test_heal_before_buff_order(self):
+        """先治疗、后上【雨过天晴】（与技能描述顺序一致）。"""
+        sim, char, ally = self._sim()
+        module = _module(sim)
+        calls: list[str] = []
+        orig_heal = module._heal_ally
+        orig_memo_heal = module._heal_memosprite
+        orig_sunny = module._apply_sunny_buffs
+
+        def heal_spy(*args, **kwargs):
+            calls.append("heal")
+            return orig_heal(*args, **kwargs)
+
+        def memo_heal_spy(*args, **kwargs):
+            calls.append("memo_heal")
+            return orig_memo_heal(*args, **kwargs)
+
+        def sunny_spy(*args, **kwargs):
+            calls.append("sunny")
+            return orig_sunny(*args, **kwargs)
+
+        module._heal_ally = heal_spy
+        module._heal_memosprite = memo_heal_spy
+        module._apply_sunny_buffs = sunny_spy
+        char.energy = 140
+        sim.execute_ultra(0, target_id="e1")
+        assert calls == ["heal", "heal", "memo_heal", "sunny"]

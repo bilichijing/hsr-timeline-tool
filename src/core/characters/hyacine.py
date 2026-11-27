@@ -142,27 +142,20 @@ class HyacineModule(CharacterModule):
         target: EnemyState | None,
         log: ActionLog,
     ) -> None:
-        if str(skill.id) == SKILL_NORMAL:
+        skill_id = str(skill.id)
+        if skill_id == SKILL_NORMAL:
             if skill.effects:
                 skill.effects[0].base_stat = "hp"
-        elif str(skill.id) in (SKILL_SKILL, SKILL_ULTRA):
+        elif skill_id in (SKILL_SKILL, SKILL_ULTRA):
             # 治疗/辅助技能无直伤，清空误解析 effects
             skill.effects = []
-
-    def on_skill_end(
-        self,
-        sim: BattleSimulator,
-        char: CharacterUnit,
-        skill: Skill,
-        action: PlayerAction,
-        target: EnemyState | None,
-        log: ActionLog,
-    ) -> None:
-        skill_id = str(skill.id)
-        if skill_id == SKILL_SKILL:
-            self._cast_skill_heal(sim, char, skill, log)
-        elif skill_id == SKILL_ULTRA:
-            self._cast_ultra(sim, char, skill, log)
+            # 治疗与【雨过天晴】在"施放时"生效（先治疗、后上 buff，与技能描述顺序一致）。
+            # 必须放在 on_skill_cast：其他角色的 on_skill_end（如缇宝看到队友终结技后
+            # 的天赋追击）此时已能看到提高后的生命上限。
+            if skill_id == SKILL_SKILL:
+                self._cast_skill_heal(sim, char, skill, log)
+            else:
+                self._cast_ultra(sim, char, skill, log)
 
     def on_post_skill(
         self,
@@ -300,7 +293,7 @@ class HyacineModule(CharacterModule):
         # 通知光锥：忆灵技完整结算完成（额外伤害/敌方易伤等）
         lc_module = sim.lightcone_modules.get(char.unit_id)
         if lc_module is not None:
-            sim._dispatch_lightcone_hook(lc_module, "on_memo_skill_end", sim, char)
+            sim._dispatch_lightcone_hook(lc_module, "on_memo_skill_end", sim, char, log)
         self.cumulative_healing *= max(0.0, 1.0 - clear_ratio)
         # 小伊卡技能后，自身持续效果回合 -1
         if self.memo_bonus_turns > 0:

@@ -78,7 +78,7 @@ class RainbowSkyModule(LightconeModule):
             total += cost
         self.consumed_total += total
 
-    def on_memo_skill_end(self, sim: BattleSimulator, owner: CharacterUnit) -> None:
+    def on_memo_skill_end(self, sim: BattleSimulator, owner: CharacterUnit, log=None) -> None:
         # 忆灵技使敌方全体受伤提高（同类不叠加）
         self._apply_vulnerability(sim, owner)
         # 附加伤害：对本次忆灵技命中的每个目标各触发一次
@@ -95,7 +95,7 @@ class RainbowSkyModule(LightconeModule):
         for enemy in sim.enemies:
             sim.deal_damage(
                 owner, enemy, effect,
-                skill_type=SkillType.MEMO_DNSKILL, log=None,
+                skill_type=SkillType.MEMO_DNSKILL, log=log,
                 is_attack=False,
             )
         self.consumed_total = 0.0

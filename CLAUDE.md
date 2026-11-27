@@ -12,7 +12,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 # 运行 GUI 桌面端（入口，10 行，实际逻辑在 src/ui/battle_simulator.py 的 main()）
 python ui_main.py
 
-# 运行测试（当前 478 个用例：474 通过 + test_freesr.py 中 4 个受数据文件影响）
+# 运行测试（当前 481 个用例：477 通过 + test_freesr.py 中 4 个受数据文件影响）
 python -m pytest                                         # 全部
 python -m pytest tests/test_av_system.py                 # 单个文件
 python -m pytest tests/test_av_system.py -k "next_actor" # 单测
@@ -90,7 +90,7 @@ python verify_api.py
 | `on_countdown` | 行动条倒计时（如无量忿怒结界解除） |
 | `on_enemy_act` / `on_enemy_dead` | 敌方行动计时 / 敌人死亡清理引用 |
 | `on_incoming_damage` / `on_damage_taken` | 我方受击减免 / 受击后（千锻魂、星魂） |
-| `on_heal`（仅遗器）、`on_memo_skill_end`（仅光锥）、`enemy_buffs`、`skill_deny_reason` | 治疗结算 / 忆灵技结算 / 敌方 debuff 展示 / 战技被拒原因 |
+| `on_heal`（仅遗器）、`on_memo_skill_end`（仅光锥，`(sim, owner, log)` 带忆灵技日志）、`enemy_buffs`、`skill_deny_reason` | 治疗结算 / 忆灵技结算（附加伤害写入该日志）/ 敌方 debuff 展示 / 战技被拒原因 |
 
 **行动令牌**：`sim.action_token` 每次技能施放（`_resolve_skill`）递增；一次行动的主伤害与追击链共享同一令牌，模块可用 `sim.begin_new_action()` 主动开启新行动（不死途终结技追击链 / 天赋追击、千冶追加战技、风堇忆灵技）。`on_attack_hit` 分发时传入**冻结令牌**（`hit_token` / `sim.frozen_action_token`）——按"行动"去重必须用它，读 `sim.action_token` 会在连锁（T→T+1→T+2）时误判。
 

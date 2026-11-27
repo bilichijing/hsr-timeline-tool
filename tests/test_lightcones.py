@@ -1,4 +1,4 @@
-"""三张已实现光锥的效果测试。"""
+﻿"""三张已实现光锥的效果测试。"""
 
 from __future__ import annotations
 
@@ -282,3 +282,23 @@ class TestRainbowSky:
         assert sim.enemies[0].current_hp < enemy_hp_before
         assert module.consumed_total == 0
         assert sim.enemies[0].vulnerability == pytest.approx(0.18)
+
+    def test_extra_damage_written_to_memo_log(self):
+        """光锥附加伤害计入忆灵技日志（伤害明细里能看到这一段）。"""
+        from src.core.skill import Skill, SkillType
+
+        owner, sim, module = self._sim()
+        log = sim.make_follow_up_log(
+            owner, sim.enemies[0], notes="忆灵技", action_type="memo_skill",
+        )
+        skill = Skill(id="s", name="战技", skill_type=SkillType.SKILL)
+        module.on_skill_cast(sim, owner, skill, None, sim.enemies[0], None)
+        consumed = module.consumed_total
+        module.on_memo_skill_end(sim, owner, log)
+        assert len(log.damage_records) == 1
+        record = log.damage_records[0]
+        assert log.total_damage == pytest.approx(record.value)
+        assert record.value > 0
+        # 附加伤害基础值 = 生命值消耗总量 × #6（参数 2.5 = 250%）
+        assert record.breakdown.base_stat_value == pytest.approx(consumed * 2.5)
+        assert record.breakdown.base_stat_label == "固定值"
